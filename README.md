@@ -2,7 +2,7 @@
 
 ## Installation et validation
 
-Node.js 24. `npm ci`, `npm test`, `npm run build`. Vercel : projet sans framework, racine du dépôt, répertoire généré `dist`. Seuls les fichiers frontend explicitement autorisés sont publiés. Le logo `assets/logo.png` référencé précédemment est absent du dépôt : le mot-symbole typographique est un remplacement provisoire, pas un nouveau logo. L'espace de gestion est accessible à `/admin.html`.
+Node.js 24. `npm ci`, `npm test`, `npm run build`. Vercel : projet sans framework, racine du dépôt, répertoire généré `dist`. Seuls les fichiers frontend explicitement autorisés sont publiés. Le logo officiel fourni par Vision House est disponible dans `assets/logo.png` et inclus dans le build public. L'espace de gestion est accessible à `/admin.html`.
 
 ## Déploiement progressif (aucune migration automatique)
 
