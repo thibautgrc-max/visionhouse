@@ -123,7 +123,7 @@
             Achetez <em>en direct.</em>
           </h1>
 
-          <p class="hero-tagline">Retrouvez les articles du live et commandez en quelques gestes.</p>
+          <p class="hero-tagline">Saisissez les informations annoncées pendant le live.</p>
           <p id="sessionTitle"
              class="session-title"
              hidden>
@@ -133,110 +133,57 @@
 
       </div>
 
+      <nav class="checkout-progress" aria-label="Étapes de commande">
+        <span aria-current="step">1. Articles</span>
+        <span>2. Livraison &amp; paiement</span>
+      </nav>
+
       <!-- Interface d'achat -->
 
-      <div class="layout">
+      <div class="layout live-order-layout">
 
         <div class="main-col">
 
-          <!-- Recherche par référence -->
+          <section class="panel reference" aria-labelledby="referenceTitle">
+            <h2 id="referenceTitle">Votre commande live</h2>
+            <p class="hint intro">Indiquez la référence et le prix unitaire annoncés.</p>
 
-          <section class="panel reference"
-                   aria-labelledby="referenceTitle">
-
-            <h2 id="referenceTitle">
-              Votre référence
-            </h2>
-
-            <p class="hint intro">
-              Saisissez le numéro annoncé pendant le live.
-            </p>
-
-            <form id="lookup"
-                  autocomplete="off"
-                  role="search">
-
-              <label class="sr-only" for="ref">
-                Référence du produit
-              </label>
-
-              <div class="search">
-
-                <input
-                  id="ref"
-                  name="reference"
-                  type="text"
-                  placeholder="Ex. : 53"
-                  maxlength="24"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  enterkeyhint="search"
-                  required
-                >
-
-                <button class="primary" type="submit">
-
-                  Rechercher
-
-                  <span aria-hidden="true">→</span>
-
-                </button>
-
+            <form id="lookup" autocomplete="off">
+              <div class="live-entry">
+                <label for="ref">
+                  Référence
+                  <input id="ref" name="reference" type="text"
+                         placeholder="Ex. : 53" maxlength="24"
+                         autocapitalize="characters" spellcheck="false"
+                         enterkeyhint="next" aria-describedby="lookupMsg">
+                </label>
+                <label for="announcedPrice">
+                  Prix annoncé
+                  <span class="price-input">
+                    <input id="announcedPrice" name="announcedPrice" type="text"
+                           inputmode="decimal" placeholder="29,90" maxlength="9"
+                           spellcheck="false" enterkeyhint="done"
+                           aria-describedby="lookupMsg">
+                    <span aria-hidden="true">€</span>
+                  </span>
+                </label>
               </div>
 
+              <p id="lookupMsg" class="hint reference-feedback" role="status" aria-live="polite"></p>
+              <div id="product" class="product-result" hidden></div>
+
+              <div class="live-order-actions">
+                <button id="draftContinue" type="submit" class="primary wide" disabled>
+                  Continuer vers la livraison →
+                </button>
+                <button id="draftAddMore" type="button" class="secondary wide" disabled hidden>
+                  Ajouter une autre référence
+                </button>
+                <button id="clearDraft" type="button" class="text-btn wide" hidden>Effacer la saisie</button>
+              </div>
             </form>
-
-            <div id="searchMatches" class="search-matches" hidden></div>
-            <p id="lookupMsg"
-               class="hint"
-               role="status"
-               aria-live="polite">
-            </p>
-
-            <!--
-              Produit, prix, disponibilité, quantité
-              et ajout au panier générés par app.js.
-            -->
-
-            <div id="product"
-                 class="product-result"
-                 hidden>
-            </div>
-
           </section>
 
-          <!-- Produit réellement présenté en direct -->
-
-          <section id="featuredPanel"
-                   class="panel featured"
-                   aria-labelledby="featuredTitle"
-                   hidden>
-
-            <div class="section-top">
-
-              <h2 id="featuredTitle">
-                En présentation
-              </h2>
-
-              <span class="live-small">
-
-                <i aria-hidden="true"></i>
-
-                LIVE
-
-              </span>
-
-            </div>
-
-            <div id="featured"></div>
-
-          </section>
-
-          <details id="catalogPanel" class="panel catalog-panel" hidden>
-            <summary><span>Articles disponibles <span id="catalogCount" class="muted"></span></span></summary>
-            <div id="catalogList" class="catalog-list"></div>
-            <button type="button" class="secondary wide" id="catalogMore" hidden>Voir plus d’articles</button>
-          </details>
         </div>
 
         <!-- =========================================
@@ -245,13 +192,13 @@
 
         <aside id="basket"
                class="panel basket"
-               aria-labelledby="basketTitle">
+               aria-labelledby="basketTitle" hidden>
 
           <div class="section-top">
 
             <h2 id="basketTitle">
 
-              Mon panier
+              Mes articles
 
               <span id="basketCount"
                     class="muted">
@@ -292,7 +239,7 @@
                     type="button"
                     disabled>
 
-              Continuer ma commande
+              Continuer vers la livraison
 
               <span aria-hidden="true">→</span>
 
@@ -329,6 +276,11 @@
         ← Retour à mon panier
 
       </button>
+
+      <nav class="checkout-progress" aria-label="Étapes de commande">
+        <span>1. Articles</span>
+        <span aria-current="step">2. Livraison &amp; paiement</span>
+      </nav>
 
       <form id="checkoutForm"
             class="layout checkout-layout"
@@ -652,7 +604,7 @@
             class="primary"
             type="button">
 
-      Commander
+      Livraison &amp; paiement
 
       <span aria-hidden="true">→</span>
 

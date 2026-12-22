@@ -85,8 +85,6 @@ const state = {
   orderTimer: null,
   orderKey: null,
   orderRequest: 0,
-  searchTimer: null,
-  catalogLimit: 6,
   pointLookupSignature: ""
 };
 
@@ -560,42 +558,7 @@ function renderLive() {
     !state.live.active ||
     !state.live.title;
 
-  const featured = state.products.get(
-    state.live.featured
-  );
 
-  $("featuredPanel").hidden = !(
-    state.connected &&
-    state.live.active === true &&
-    featured
-  );
-
-  clear($("featured"));
-
-  if (!$("featuredPanel").hidden) {
-    $("featured").append(
-
-      productCard(featured),
-
-      button(
-        "Sélectionner la réf. " + featured.ref,
-        "secondary wide",
-
-        () => {
-          $("ref").value = featured.ref;
-
-          lookup(true);
-
-          $("lookup").scrollIntoView({
-            block: "center",
-            behavior: "smooth"
-          });
-        },
-
-        remaining(featured) < 1 || Boolean(state.attempt)
-      )
-    );
-  }
 }
 
 
@@ -669,8 +632,7 @@ async function refreshCatalog() {
     if (changed) {
       renderLive();
       renderLegal();
-      renderCatalogList();
-      lookup(false);
+      lookup();
       renderCart();
 
       if (state.screen === "checkout") {
@@ -682,13 +644,12 @@ async function refreshCatalog() {
     state.connected = false;
     state.checkoutReady = false;
     $("retryCatalog").hidden = false;
-    renderCatalogList();
 
     renderLive();
 
     errorBox("globalError", error.message);
 
-    lookup(false);
+    lookup();
     renderCart();
 
   } finally {
@@ -844,205 +805,152 @@ function quantityControl(
    RECHERCHE INSTANTANÉE PAR RÉFÉRENCE
 ========================================================== */
 
-// A live link can preselect a reference without placing an item or taking payment.
-function selectReference(ref) {
-  $("ref").value = ref;
-  state.selected = "";
-  lookup(true);
-  $("lookup").scrollIntoView({block:"start",behavior:"smooth"});
+// Le prix saisi est une confirmation du prix annoncé, jamais un tarif
+// envoyé au serveur ni une valeur utilisée pour calculer la commande.
+function announcedPriceCents(value) {
+  const match = String(value).trim().match(/^(\d{1,6})(?:[,.](\d{1,2}))?$/);
+  if (!match) return null;
+  const cents = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
+  return cents >= 1 && cents <= 10000000 ? cents : null;
 }
 
-function availableProducts() {
-  return [...state.products.values()].filter(p => p.stock > 0)
-    .sort((a,b) => a.ref.localeCompare(b.ref,"fr",{numeric:true}));
+function hasDraft() {
+  return Boolean($("ref").value.trim() || $("announcedPrice").value.trim());
 }
 
-function renderCatalogList() {
-  const panel = $("catalogPanel");
-  const list = $("catalogList");
-  const products = state.connected ? availableProducts() : [];
-  panel.hidden = !products.length;
-  $("catalogCount").textContent = products.length ? "(" + products.length + ")" : "";
-  $("catalogMore").hidden = products.length <= state.catalogLimit;
-  clear(list);
-  if (!panel.open || panel.hidden) return;
-  for (const product of products.slice(0, state.catalogLimit)) {
-    const card = el("article","browse-product");
-    card.append(productCard(product));
-    const action = button(remaining(product) > 0 ? "Choisir" : "Dans le panier",
-      "secondary browse-select", () => selectReference(product.ref), remaining(product)<1 || Boolean(state.attempt));
-    action.setAttribute("aria-label","Choisir " + product.name + ", référence " + product.ref);
-    card.append(action);
-    list.append(card);
-  }
-}
-
-function renderSearchMatches(ref) {
-  const box = $("searchMatches");
-  clear(box);
-  box.hidden = true;
-  if (!state.connected || !ref || !validRef(ref)) return;
-  const matches = availableProducts().filter(p => p.ref.startsWith(ref)).slice(0,5);
-  if (!matches.length) return;
-  box.hidden = false;
-  box.append(el("p","hint","Références proches"));
-  for (const product of matches) {
-    const item = button(product.ref + " · " + product.name + " · " + euro(product.price),
-      "match-button", () => selectReference(product.ref));
-    box.append(item);
-  }
-}
-
-function lookup(explicit = false) {
+function draftSelection() {
   const ref = refCode($("ref").value);
+  const enteredPrice = $("announcedPrice").value.trim();
+  const product = state.connected && validRef(ref) ? state.products.get(ref) : null;
+  const available = product ? remaining(product) : 0;
+  const price = announcedPriceCents(enteredPrice);
+  const qty = Math.max(1, Math.min(state.qty, available));
+  const tooManyRefs = Boolean(product && !state.cart.has(ref) && state.cart.size >= MAX_REFS);
 
+  let message = "";
+  let error = false;
+  let priceError = false;
+  let valid = false;
+
+  if (!ref) {
+    if (enteredPrice) message = "Indiquez aussi la référence annoncée.";
+  } else if (!validRef(ref)) {
+    message = "Référence invalide.";
+    error = true;
+  } else if (!state.connected) {
+    message = "Vérification indisponible. Réessayez dans quelques instants.";
+    error = true;
+  } else if (!product) {
+    message = "Référence introuvable. Vérifiez le numéro annoncé.";
+    error = true;
+  } else if (!available) {
+    message = product.stock === 0 ? "Cet article est épuisé."
+      : "Quantité maximale disponible déjà dans votre panier.";
+    error = true;
+  } else if (tooManyRefs) {
+    message = "Votre commande contient déjà 25 références.";
+    error = true;
+  } else if (!enteredPrice) {
+    message = "Référence trouvée. Indiquez le prix annoncé.";
+  } else if (price === null) {
+    message = "Saisissez un montant valide, par exemple 29,90.";
+    error = priceError = true;
+  } else if (price !== product.price) {
+    message = "Le prix saisi ne correspond pas au prix enregistré (" + euro(product.price) + "). Vérifiez auprès du live.";
+    error = priceError = true;
+  } else {
+    message = "Référence et prix vérifiés · " + product.stock + " en stock";
+    valid = true;
+  }
+
+  return { ref, product, available, qty, total: product ? product.price * qty : 0, message, error, priceError, valid };
+}
+
+function canAddDraft(selection = draftSelection()) {
+  return selection.valid && !state.attempt && !state.submitting
+    && cartInfo().subtotal + selection.total <= 99999999;
+}
+
+function canContinueDraft(selection = draftSelection()) {
+  const cart = cartInfo();
+  return canAddDraft(selection) && state.checkoutReady && !state.demo
+    && (!cart.count || cart.valid);
+}
+
+function lookup() {
+  const ref = refCode($("ref").value);
   if (state.selected !== ref) {
     state.selected = ref;
     state.qty = 1;
   }
-
+  const selection = draftSelection();
+  state.qty = selection.qty;
   const result = $("product");
   const msg = $("lookupMsg");
-
   clear(result);
+  result.hidden = !selection.product;
+  const cart = cartInfo();
+  msg.textContent = selection.message + (selection.valid && cart.count && !cart.valid
+    ? " · Ajustez les articles indisponibles de votre panier." : "");
+  msg.classList.toggle("feedback-error", selection.error);
+  msg.classList.toggle("feedback-valid", selection.valid);
+  $("announcedPrice").setAttribute("aria-invalid", String(selection.priceError));
+  $("ref").setAttribute("aria-invalid", String(Boolean(ref && (!validRef(ref) || (state.connected && !selection.product)))));
 
-  result.hidden = true;
-  renderSearchMatches("");
-
-  if (!ref) {
-    msg.textContent = "";
-    return;
-  }
-
-  if (!validRef(ref)) {
-    msg.textContent = "Référence invalide.";
-    return;
-  }
-
-  if (!state.connected) {
-    msg.textContent =
-      "Catalogue indisponible. Réessayez dans quelques instants.";
-
-    return;
-  }
-
-  const product = state.products.get(ref);
-
-  if (!product) {
-    renderSearchMatches(ref);
-    msg.textContent = explicit
-      ? "Référence introuvable. Vérifiez le numéro annoncé."
-      : "";
-
-    return;
-  }
-
-  const available = remaining(product);
-
-  state.qty = Math.max(
-    1,
-    Math.min(state.qty, available)
-  );
-
-  msg.textContent = available > 0
-    ? "En stock · " + product.stock + " disponible(s)"
-    : product.stock === 0 ? "Cet article est épuisé." : "Quantité maximale disponible déjà dans votre panier.";
-
-  result.hidden = false;
-
-  result.append(productCard(product));
-
-  const actions = el("div", "actions");
-
-  actions.append(
-
-    quantityControl(
+  if (selection.product) {
+    result.append(productCard(selection.product));
+    const actions = el("div", "actions live-quantity");
+    const amount = el("div", "draft-amount");
+    const cart = cartInfo();
+    amount.append(
+      el("small", "", cart.count ? "Total articles, panier inclus" : "Sous-total article"),
+      el("strong", "", cart.known ? euro(cart.subtotal + selection.total) : "—")
+    );
+    const quantity = quantityControl(
       state.qty,
+      () => { state.qty--; lookup(); },
+      () => { state.qty++; lookup(); },
+      state.qty <= 1 || Boolean(state.attempt),
+      state.qty >= selection.available || Boolean(state.attempt)
+    );
+    const controls = el("div", "draft-quantity");
+    controls.append(el("small", "", "Quantité"), quantity);
+    actions.append(controls, amount);
+    result.append(actions);
+  }
 
-      () => {
-        state.qty--;
-        lookup(true);
-      },
-
-      () => {
-        state.qty++;
-        lookup(true);
-      },
-
-      state.qty <= 1,
-      state.qty >= available
-    ),
-
-    button(
-      available > 0
-        ? "Ajouter · " + euro(product.price * state.qty)
-        : "Indisponible",
-
-      "primary",
-
-      () => addProduct(product.ref),
-
-      available < 1 || Boolean(state.attempt)
-    )
-
-  );
-
-  result.append(actions);
+  updateControls();
 }
 
-
-/* ==========================================================
-   AJOUT AU PANIER
-========================================================== */
-
-function addProduct(ref) {
-  const product = state.products.get(ref);
-
-  if (
-    !state.connected ||
-    !product ||
-    state.attempt
-  ) return;
-
-  if (
-    !state.cart.has(ref) &&
-    state.cart.size >= MAX_REFS
-  ) {
-    return toast(
-      "Votre panier contient déjà 25 références."
-    );
-  }
-
-  const qty = Math.min(
-    state.qty,
-    remaining(product)
-  );
-
-  if (qty < 1) {
-    return toast("Quantité indisponible.");
-  }
-
-  state.cart.set(
-    ref,
-    (state.cart.get(ref) || 0) + qty
-  );
-
-  saveCart();
-  renderCart();
-  renderCatalogList();
-  renderLive();
-
+function clearDraft() {
   $("ref").value = "";
+  $("announcedPrice").value = "";
   state.selected = "";
   state.qty = 1;
-
-  $("product").hidden = true;
-
-  $("lookupMsg").textContent = "Ajouté au panier. Vous pouvez saisir une autre référence.";
-
-  toast("Réf. " + ref + " ajoutée au panier.");
+  lookup();
 }
 
+function addDraft() {
+  const selection = draftSelection();
+  if (!canAddDraft(selection)) {
+    lookup();
+    return false;
+  }
+  const { ref, qty } = selection;
+  state.cart.set(ref, (state.cart.get(ref) || 0) + qty);
+  saveCart();
+  clearDraft();
+  renderCart();
+  toast("Réf. " + ref + " ajoutée à votre commande.");
+  return true;
+}
+
+function continueFromDraft() {
+  if (state.attempt) return showOrder(state.attempt.key);
+  if (!hasDraft()) return openCheckout();
+  if (!canContinueDraft()) return lookup();
+  if (addDraft()) openCheckout();
+}
 
 /* ==========================================================
    CALCUL DU PANIER
@@ -1117,12 +1025,9 @@ function updateQuantity(ref, delta) {
 
   saveCart();
   renderCart();
-  renderCatalogList();
   renderLive();
 
-  if (state.selected === ref) {
-    lookup(false);
-  }
+  if (hasDraft()) lookup();
 }
 
 
@@ -1139,6 +1044,7 @@ function renderCart() {
   clear(items);
   clear(checkoutItems);
 
+  $("basket").hidden = !info.count;
   $("count").textContent =
     String(info.count);
 
@@ -1369,14 +1275,24 @@ function updateControls() {
   $("backBtn").disabled = state.submitting;
   $("editCart").disabled = state.submitting;
   $("cartJump").disabled = state.submitting;
+  const draft = draftSelection();
+  const pendingDraft = hasDraft();
+  $("draftContinue").disabled = pendingDraft
+    ? !canContinueDraft(draft)
+    : !state.attempt && !canCheckout();
+  $("draftAddMore").hidden = !draft.valid;
+  $("draftAddMore").disabled = !canAddDraft(draft);
+  $("clearDraft").hidden = !pendingDraft;
+  $("clearDraft").disabled = state.submitting || Boolean(state.attempt);
+
   $("checkoutBtn").disabled =
-    !state.attempt && !canCheckout();
+    !state.attempt && (pendingDraft || !canCheckout());
 
   $("mobileCheckout").disabled =
-    !state.attempt && !canCheckout();
+    !state.attempt && (pendingDraft || !canCheckout());
 
   $("mobileCart").hidden =
-    !info.count || state.screen !== "shop";
+    !info.count || pendingDraft || state.screen !== "shop";
 
   $("shippingFee").textContent =
     method ? euro(method.price) : "—";
@@ -1431,7 +1347,8 @@ function openCheckout() {
     return showOrder(state.attempt.key);
   }
 
-  if (!canCheckout()) return;
+  // Do not silently omit a reference/price that the customer is entering.
+  if (hasDraft() || !canCheckout()) return;
 
   show("checkout");
   renderShipping();
@@ -2442,33 +2359,25 @@ async function showOrder(key) {
    CONNEXION DES ÉVÉNEMENTS À L'INTERFACE
 ========================================================== */
 
-$("lookup").addEventListener(
-  "submit",
+$("lookup").addEventListener("submit", event => {
+  event.preventDefault();
+  continueFromDraft();
+});
 
-  event => {
-    event.preventDefault();
+for (const id of ["ref", "announcedPrice"])
+  $(id).addEventListener("input", lookup);
 
-    clearTimeout(state.searchTimer);
-
-    lookup(true);
+$("draftAddMore").addEventListener("click", () => {
+  if (addDraft()) {
+    $("ref").focus({preventScroll:true});
+    $("lookup").scrollIntoView({block:"start",behavior:"smooth"});
   }
-);
+});
 
-
-$("ref").addEventListener(
-  "input",
-
-  () => {
-
-    clearTimeout(state.searchTimer);
-
-    state.searchTimer = setTimeout(
-      () => lookup(true),
-      180
-    );
-  }
-);
-
+$("clearDraft").addEventListener("click", () => {
+  clearDraft();
+  $("ref").focus({preventScroll:true});
+});
 
 $("cartJump").addEventListener(
   "click",
@@ -2483,10 +2392,9 @@ $("cartJump").addEventListener(
       show("shop");
     }
 
-    $("basket").scrollIntoView({
-      block: "start",
-      behavior: "smooth"
-    });
+    const target = $("basket").hidden ? $("lookup") : $("basket");
+    target.scrollIntoView({block:"start",behavior:"smooth"});
+    if ($("basket").hidden) $("ref").focus({preventScroll:true});
   }
 );
 
@@ -2524,8 +2432,6 @@ $("backBtn").addEventListener("click", goShop);
 $("editCart").addEventListener("click", () => { goShop(); if (!state.attempt) $("basket").scrollIntoView({block:"start"}); });
 $("mobilePayBtn").addEventListener("click", mobilePayAction);
 $("retryCatalog").addEventListener("click", refreshCatalog);
-$("catalogPanel").addEventListener("toggle", renderCatalogList);
-$("catalogMore").addEventListener("click", () => { state.catalogLimit += 6; renderCatalogList(); });
 $("checkoutForm").addEventListener("focusout", event => {
   if (["city","postal"].includes(event.target.name) && !["city","postal"].includes(event.relatedTarget?.name)) maybeFindPoints();
 });
@@ -2653,10 +2559,9 @@ window.addEventListener(
     state.connected = false;
     state.checkoutReady = false;
     $("retryCatalog").hidden = false;
-    renderCatalogList();
 
     renderLive();
-    lookup(false);
+    lookup();
     renderCart();
 
     errorBox(
@@ -2693,7 +2598,7 @@ async function init() {
   const ref = refCode(new URLSearchParams(location.search).get("ref"));
   if (validRef(ref)) $("ref").value = ref;
   await refreshCatalog();
-  if (validRef(ref)) lookup(true);
+  if (validRef(ref)) lookup();
 }
 
 
