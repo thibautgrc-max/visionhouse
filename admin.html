@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Vision House — Gestion</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body>
+<header class="top"><div class="top-inner"><a class="wordmark" href="/">VISION<span> HOUSE</span></a><button type="button" class="icon-btn" id="logout" hidden>Déconnexion</button></div></header>
+<main class="shell admin-shell">
+  <h1>Centre de contrôle</h1>
+  <p id="message" role="status" aria-live="polite"></p>
+  <form id="loginForm" class="admin-panel" hidden>
+    <h2>Connexion fondateur</h2>
+    <label>Compte <select name="username"><option value="thibaut">Thibaut</option><option value="colin">Colin</option></select></label>
+    <label>Mot de passe <input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+    <button>Connexion</button>
+  </form>
+  <div id="dashboard" hidden>
+    <p id="actor"></p>
+    <div id="metrics" class="admin-metrics"></div>
+    <p id="notifications"></p>
+    <button id="refresh" type="button">Actualiser</button>
+    <section class="admin-panel">
+      <h2>Live</h2>
+      <form id="liveForm">
+        <label><input type="checkbox" name="active"> Live actif</label>
+        <label>Titre <input name="title" maxlength="80"></label>
+        <label>Référence présentée <input name="featured" maxlength="24"></label>
+        <button>Enregistrer le live</button>
+      </form>
+    </section>
+    <section class="admin-panel">
+      <h2>Catalogue et stocks</h2>
+      <div id="products"></div>
+      <form id="productForm">
+        <h3 id="productTitle">Nouveau produit</h3>
+        <label>Référence <input name="ref" maxlength="24" required></label>
+        <label>Nom <input name="name" maxlength="100" required></label>
+        <label>Variante <input name="variant" maxlength="120"></label>
+        <label>Taille <input name="size" maxlength="40"></label>
+        <label>Couleur <input name="color" maxlength="40"></label>
+        <label>Prix TTC (centimes) <input name="price" type="number" min="1" max="10000000" step="1" required></label>
+        <label>Stock disponible <input name="stock" type="number" min="0" max="100000" step="1" required></label>
+        <label>Image (HTTPS) <input name="image" type="url"></label>
+        <label><input name="active" type="checkbox" checked> Actif</label>
+        <button>Enregistrer le produit</button>
+        <button id="newProduct" type="button">Nouveau produit</button>
+      </form>
+    </section>
+    <section class="admin-panel">
+      <h2>Commandes et expéditions</h2>
+      <label>Statut <select id="status"><option value="">Tous</option><option value="pending">En attente</option><option value="paid">Payées</option><option value="expired">Expirées</option><option value="failed">Échouées</option></select></label>
+      <div id="orders"></div>
+      <button id="more" type="button" hidden>Afficher plus</button>
+    </section>
+  </div>
+</main>
+</body>
+</html>
