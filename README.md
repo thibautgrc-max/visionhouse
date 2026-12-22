@@ -1,5 +1,24 @@
 # Vision House — Live Media Shopping
 
+## Tunnel commercial actuellement affiché : demandes Formspree
+
+L’accueil utilise désormais `live-order.js` + `live-order-model.js` + `live-order-config.js`, indépendamment de PostgreSQL, du catalogue, de Stripe et du gateway. Le client saisit la référence et le prix TTC annoncés, éventuellement la variante, et la quantité. Il peut constituer son panier, renseigner ses coordonnées et demander Mondial Relay ou Chronopost. Une demande acceptée par Formspree est affichée comme transmise, jamais payée. Les prix saisis par le client et la disponibilité doivent impérativement être vérifiés par Vision House avant de réclamer le paiement ; les demandes Formspree ne sont pas des commandes payées du centre de contrôle.
+
+L’endpoint public `https://formspree.io/f/mrpkopwl` est celui fourni par le fondateur. Vérifier l’adresse de réception, le domaine autorisé (production et preview si nécessaire), le quota et la boîte de spam dans Formspree. Chaque demande comprend une référence unique, les lignes détaillées, les montants en centimes dans le JSON d’articles, les coordonnées, le mode de livraison et la préférence de relais. Aucune donnée bancaire n’est demandée ; les coordonnées ne sont pas enregistrées dans le stockage local. Les tentatives incertaines gardent la même référence de demande, mais Formspree ne garantit pas la déduplication : vérifier cette référence avant de traiter deux demandes. Aucun renvoi automatique. Le mode historique Stripe (`app.js` et les modules serveur) reste dans le dépôt mais n’est pas chargé par l’accueil ni publié dans `dist`.
+
+### Livraison
+
+Le tarif officiel public Mondial Relay au 15 juin 2026 débute à 4,15 € TTC jusqu’à 500 g. Voir https://www.mondialrelay.fr/envoi-de-colis/tarifs-expeditions/. Chronopost varie selon le colis, la destination et le service : https://www.chronopost.fr/fr/tarif-envoi-colis. Sans poids et contrat réels, le tunnel indique le prix de départ disponible et les frais à confirmer. Le client peut demander le relais disponible le plus proche ou transmettre son choix précis trouvé sur le site officiel. Aucun relais fictif n’est proposé. Pour un forfait TTC réellement décidé par Vision House, renseigner `fixedPriceCents` dans `live-order-config.js` ; ne pas assimiler un prix indicatif à un tarif contractuel. Publier également les CGV et la politique de confidentialité réelles, puis renseigner l’URL de confidentialité dans ce fichier.
+
+### Validation
+
+`npm test` (calcul panier, contenu Formspree, validation des coordonnées, tests PostgreSQL et Stripe historiques) ; `npx playwright install chromium` puis `npm run test:mobile` (cinq formats d’écran, API backend bloquée, requêtes Formspree interceptées). Les tests locaux ne transmettent aucune commande ni donnée réelle. Le formulaire peut être limité par le débit et les quotas du fournisseur. En cas d’erreur 429, le client attend au moins une minute. La réception effective doit être vérifiée dans le tableau de bord Formspree. Aucun taux de conversion n’est garanti.
+
+---
+## Infrastructure de paiement Stripe et administration préparées pour une future activation
+
+Les instructions ci-dessous concernent cette architecture distincte, non utilisée pour la transmission actuelle des demandes Formspree. Le paiement commercial automatique nécessite toujours les validations mentionnées.
+
 ## Installation et validation
 
 Node.js 24. `npm ci`, `npm test`, `npm run build`. Vercel : projet sans framework, racine du dépôt, répertoire généré `dist`. Seuls les fichiers frontend explicitement autorisés sont publiés. Le logo officiel fourni par Vision House est disponible dans `assets/logo.png` et inclus dans le build public. L'espace de gestion est accessible à `/admin.html`.
@@ -29,8 +48,6 @@ Les tests utilisent PostgreSQL embarqué PGlite sur une base jetable, avec un ad
 - https://www.mondialrelay.fr/WebService/WebService.asmx?op=WSI4_PointRelais_Recherche
 - https://resend.com/docs
 
-## Tunnel de vente mobile
+## Tunnel Stripe antérieur
 
-Dans le centre de contrôle, le bouton « Copier le lien du live » produit un lien direct vers un article actif et disponible, de la forme `https://<domaine>/?ref=<reference>`. Le tunnel est volontairement centré sur les références annoncées à voix haute pendant un live : aucun catalogue à parcourir, aucune suggestion ni mise en avant. Le client saisit la référence exacte et le prix unitaire annoncé, côte à côte. Les informations et le prix officiel apparaissent immédiatement. Toute différence de prix bloque l’ajout ; le tarif saisi n’est jamais transmis au serveur ni utilisé dans les calculs. Le fondateur doit configurer la référence, le véritable prix et le stock dans le centre de contrôle avant de les annoncer. Le client peut ajouter d’autres références ou passer directement à la livraison et au paiement. Le panier est conservé localement sans coordonnées personnelles ; les prix, stocks, modes de livraison et confirmations restent sous contrôle serveur. Le logo PNG d'origine est préservé ; une version WebP transparente de 512 px accélère le chargement mobile.
-
-Tests : `npm test` (intégration PostgreSQL embarquée, API fermée sans configuration et vérification cryptographique des signatures Stripe) ; `npx playwright install chromium` puis `npm run test:mobile` (Chromium local, cinq largeurs d'écran). Un Chromium déjà installé peut être indiqué avec `CHROMIUM_EXECUTABLE_PATH`. Le test mobile intercepte les routes API avec des fixtures isolées ; il ne contacte aucun service réel. Il couvre l'indisponibilité/reprise du catalogue, la saisie exacte de la référence et du prix, le rejet des montants divergents, les quantités, la commande multi-références, le passage direct à la livraison, le relais, le total et la confirmation de paiement. Ne pas traiter ces résultats comme un test commercial complet ; tester également sur appareils iOS/Android, navigateurs intégrés des réseaux sociaux et services de recette réels.
+Le commit `f7d3a63c5cefbdc51962b48f0cc8eb520c51aa18` contient le tunnel vérifié par le catalogue serveur. Il peut servir de référence pour une future réactivation après configuration réelle de Stripe et Neon ; ne pas activer un paiement à partir de prix déclarés librement par un client.

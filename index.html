@@ -1,659 +1,135 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="fr">
-
 <head>
-  <meta charset="UTF-8">
-
-  <meta name="viewport"
-        content="width=device-width, initial-scale=1, viewport-fit=cover">
-
-  <meta name="theme-color" content="#050505">
-  <meta name="color-scheme" content="dark">
-
-  <title>Vision House — Achat en direct</title>
-
-  <meta name="description"
-        content="Retrouvez les références présentées pendant les lives Vision House et commandez directement.">
-
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="Vision House — Achat en direct">
-  <meta property="og:description"
-        content="Votre référence, votre panier, votre commande.">
-
-
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="Vision House — commandez les articles présentés pendant nos lives, en quelques gestes.">
+  <meta property="og:title" content="Vision House — Commande live">
+  <meta property="og:description" content="Références, livraison, commande. Retrouvez vos achats du live.">
+  <title>Vision House — Commande live</title>
   <link rel="icon" type="image/webp" href="./assets/logo-mobile.webp">
-  <link rel="stylesheet" href="./styles.css">
-
-  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./live-order.css">
+  <script type="module" src="./live-order.js"></script>
 </head>
-
 <body>
-
-  <a class="skip-link sr-only" href="#main">
-    Accéder aux achats
-  </a>
-
-  <!-- =========================================
-       NAVIGATION
-  ========================================== -->
-
+  <a class="skip" href="#main">Accéder à la commande</a>
   <header class="top">
-
     <div class="top-inner">
-
-      <a class="wordmark"
-         href="/"
-         aria-label="Vision House, accueil">
-
-        VISION<span> HOUSE</span>
-
-      </a>
-
-      <!-- Statut réel du live connecté au serveur -->
-
-      <div id="live"
-           class="live"
-           role="status"
-           aria-live="polite">
-
-        <i aria-hidden="true"></i>
-
-        <span>Connexion…</span>
-
-      </div>
-
-      <button id="cartJump"
-              class="icon-btn"
-              type="button"
-              aria-label="Voir mon panier">
-
-        Panier
-
-        <span id="count" aria-live="polite">0</span>
-
-      </button>
-
+      <a href="./" class="wordmark" aria-label="Vision House, accueil">VISION<span> HOUSE</span></a>
+      <span class="brand-label">LIVE SHOPPING</span>
+      <button type="button" class="cart-button" id="cartJump">Panier <span id="cartCount" aria-live="polite">0</span></button>
     </div>
-
   </header>
-
-  <main id="main" class="shell">
-
-    <noscript>
-      <p class="error">
-        Activez JavaScript dans votre navigateur pour commander.
-      </p>
-    </noscript>
-
-    <div id="globalError"
-         class="error"
-         role="alert"
-         hidden>
-    </div>
-
-    <button id="retryCatalog" class="secondary wide retry-catalog" type="button" hidden>Réessayer la connexion</button>
-
-    <div id="demoBanner"
-         class="notice"
-         role="status"
-         hidden>
-
-      Mode démonstration — aucun paiement ni envoi réel.
-
-    </div>
-
-    <!-- =========================================
-         ÉTAPE 1 — RÉFÉRENCE ET PANIER
-    ========================================== -->
-
+  <main id="main">
+    <noscript><p class="notice">Activez JavaScript pour composer et transmettre votre commande.</p></noscript>
     <section id="shop" aria-labelledby="shopTitle">
-
-      <!-- Identité Vision House -->
-
       <div class="hero">
-
-        <picture class="hero-brand-picture">
-          <source srcset="./assets/logo-mobile.webp" type="image/webp">
-          <img class="hero-logo" src="./assets/logo.png" alt="Vision House" width="512" height="512" fetchpriority="high" decoding="async">
-        </picture>
-
-        <div class="hero-copy">
-
-          <h1 id="shopTitle">
-            Achetez <em>en direct.</em>
-          </h1>
-
-          <p class="hero-tagline">Saisissez les informations annoncées pendant le live.</p>
-          <p id="sessionTitle"
-             class="session-title"
-             hidden>
-          </p>
-
-        </div>
-
+        <picture><source srcset="./assets/logo-mobile.webp" type="image/webp"><img src="./assets/logo.png" width="512" height="512" alt="Logo Vision House" fetchpriority="high" decoding="async"></picture>
+        <div><h1 id="shopTitle">Achetez <em>en direct.</em></h1><p>Entrez la référence et le prix annoncés pendant le live.</p></div>
       </div>
-
-      <nav class="checkout-progress" aria-label="Étapes de commande">
-        <span aria-current="step">1. Articles</span>
-        <span>2. Livraison &amp; paiement</span>
+      <nav class="steps" aria-label="Étapes de commande">
+        <span aria-current="step"><b>1</b> Articles</span><span><b>2</b> Livraison</span><span><b>3</b> Confirmation</span>
       </nav>
-
-      <!-- Interface d'achat -->
-
-      <div class="layout live-order-layout">
-
-        <div class="main-col">
-
-          <section class="panel reference" aria-labelledby="referenceTitle">
-            <h2 id="referenceTitle">Votre commande live</h2>
-            <p class="hint intro">Indiquez la référence et le prix unitaire annoncés.</p>
-
-            <form id="lookup" autocomplete="off">
-              <div class="live-entry">
-                <label for="ref">
-                  Référence
-                  <input id="ref" name="reference" type="text"
-                         placeholder="Ex. : 53" maxlength="24"
-                         autocapitalize="characters" spellcheck="false"
-                         enterkeyhint="next" aria-describedby="lookupMsg">
-                </label>
-                <label for="announcedPrice">
-                  Prix annoncé
-                  <span class="price-input">
-                    <input id="announcedPrice" name="announcedPrice" type="text"
-                           inputmode="decimal" placeholder="29,90" maxlength="9"
-                           spellcheck="false" enterkeyhint="done"
-                           aria-describedby="lookupMsg">
-                    <span aria-hidden="true">€</span>
-                  </span>
-                </label>
-              </div>
-
-              <p id="lookupMsg" class="hint reference-feedback" role="status" aria-live="polite"></p>
-              <div id="product" class="product-result" hidden></div>
-
-              <div class="live-order-actions">
-                <button id="draftContinue" type="submit" class="primary wide" disabled>
-                  Continuer vers la livraison →
-                </button>
-                <button id="draftAddMore" type="button" class="secondary wide" disabled hidden>
-                  Ajouter une autre référence
-                </button>
-                <button id="clearDraft" type="button" class="text-btn wide" hidden>Effacer la saisie</button>
-              </div>
-            </form>
-          </section>
-
-        </div>
-
-        <!-- =========================================
-             PANIER DYNAMIQUE
-        ========================================== -->
-
-        <aside id="basket"
-               class="panel basket"
-               aria-labelledby="basketTitle" hidden>
-
-          <div class="section-top">
-
-            <h2 id="basketTitle">
-
-              Mes articles
-
-              <span id="basketCount"
-                    class="muted">
-              </span>
-
-            </h2>
-
-          </div>
-
-          <div id="items" aria-live="polite">
-
-            <div class="empty">
-
-              <p>Votre panier est vide.</p>
-
+      <div class="layout" id="shopLayout">
+        <section class="panel order-entry" aria-labelledby="entryTitle">
+          <h2 id="entryTitle">Votre article</h2>
+          <form id="articleForm" autocomplete="off">
+            <div class="entry-grid">
+              <label>Référence <input id="ref" name="reference" type="text" placeholder="Ex. 53" maxlength="24" autocapitalize="characters" spellcheck="false" enterkeyhint="next" aria-describedby="draftMessage"></label>
+              <label>Prix unitaire <span class="price-field"><input id="price" name="price" type="text" inputmode="decimal" maxlength="9" placeholder="29,90" spellcheck="false" enterkeyhint="done" aria-describedby="draftMessage"><span aria-hidden="true">€</span></span></label>
             </div>
-
-          </div>
-
-          <div class="summary">
-
-            <div class="summary-line">
-
-              <span>Sous-total</span>
-
-              <strong id="subtotal">
-                0,00 €
-              </strong>
-
+            <label class="variant-label">Taille / variante <small>facultatif</small><input type="text" id="variant" name="variant" placeholder="Ex. M, noir" maxlength="80"></label>
+            <p id="draftMessage" class="feedback" aria-live="polite"></p>
+            <div id="draftPreview" class="draft" hidden>
+              <div class="ref-tile" id="draftRef"></div>
+              <div class="draft-info"><strong id="draftName"></strong><small id="draftVariant"></small><b id="draftUnit"></b></div>
+              <div class="draft-quantity"><small>Quantité</small><div class="quantity"><button id="draftMinus" type="button" aria-label="Diminuer la quantité">−</button><b id="draftQty">1</b><button id="draftPlus" type="button" aria-label="Augmenter la quantité">+</button></div></div>
             </div>
-
-            <p class="hint">
-              Les frais de livraison sont calculés avant le paiement.
-            </p>
-
-            <button id="checkoutBtn"
-                    class="primary wide"
-                    type="button"
-                    disabled>
-
-              Continuer vers la livraison
-
-              <span aria-hidden="true">→</span>
-
-            </button>
-
-            <button id="continueBtn"
-                    class="text-btn wide"
-                    type="button">
-
-              Ajouter une autre référence
-
-            </button>
-
-          </div>
-
-        </aside>
-
-      </div>
-
-    </section>
-
-    <!-- =========================================
-         ÉTAPE 2 — LIVRAISON ET PAIEMENT
-    ========================================== -->
-
-    <section id="checkout"
-             aria-labelledby="checkoutTitle"
-             hidden>
-
-      <button id="backBtn"
-              class="text-btn back"
-              type="button">
-
-        ← Retour à mon panier
-
-      </button>
-
-      <nav class="checkout-progress" aria-label="Étapes de commande">
-        <span>1. Articles</span>
-        <span aria-current="step">2. Livraison &amp; paiement</span>
-      </nav>
-
-      <form id="checkoutForm"
-            class="layout checkout-layout"
-            method="post"
-            autocomplete="on">
-
-        <!-- Informations client -->
-
-        <section class="panel checkout-panel">
-
-          <h2 id="checkoutTitle" class="page-title">
-            Vos coordonnées
-          </h2>
-
-          <p class="hint checkout-intro">Sans création de compte. Ces informations seront utilisées pour votre commande.</p>
-          <div class="fields">
-
-            <label>
-
-              Prénom
-
-              <input
-                name="first"
-                autocomplete="given-name"
-                maxlength="70"
-                required
-              >
-
-            </label>
-
-            <label>
-
-              Nom
-
-              <input
-                name="last"
-                autocomplete="family-name"
-                maxlength="70"
-                required
-              >
-
-            </label>
-
-            <label class="full">
-
-              Adresse e-mail
-
-              <input
-                name="email"
-                type="email"
-                inputmode="email"
-                autocapitalize="off"
-                spellcheck="false"
-                autocomplete="email"
-                maxlength="254"
-                required
-              >
-
-            </label>
-
-            <label class="full">
-
-              Téléphone
-
-              <input
-                name="phone"
-                type="tel"
-                inputmode="tel"
-                autocomplete="tel"
-                maxlength="30"
-                required
-              >
-
-            </label>
-
-            <label class="full">
-
-              Adresse
-
-              <input
-                name="address"
-                autocomplete="address-line1"
-                maxlength="160"
-                required
-              >
-
-            </label>
-
-            <label class="full">
-
-              Complément (facultatif)
-
-              <input
-                name="extra"
-                autocomplete="address-line2"
-                maxlength="100"
-              >
-
-            </label>
-
-            <label>
-
-              Code postal
-
-              <input
-                name="postal"
-                autocomplete="postal-code"
-                inputmode="numeric"
-                pattern="[0-9]{5}"
-                maxlength="5"
-                required
-              >
-
-            </label>
-
-            <label>
-
-              Ville
-
-              <input
-                name="city"
-                autocomplete="address-level2"
-                maxlength="80"
-                required
-              >
-
-            </label>
-
-          </div>
-
-          <p class="hint">
-            Livraison en France métropolitaine.
-          </p>
-
-          <!-- =========================================
-               SÉLECTION DU TRANSPORTEUR
-          ========================================== -->
-
-          <div class="delivery-heading">
-          <h2 id="shippingTitle">
-            Mode de livraison
-          </h2>
-          <span class="delivery-note">Choisissez votre option</span>
-          </div>
-
-          <!--
-            Mondial Relay ou Chronopost seront affichés
-            uniquement si disponibles via le serveur.
-          -->
-
-          <div id="shipping"
-               role="group"
-               aria-labelledby="shippingTitle">
-
-            <p class="hint">
-              Chargement des modes de livraison…
-            </p>
-
-          </div>
-
-          <!-- Sélection du point relais -->
-
-          <div id="relay" hidden>
-
-            <button id="findPoints"
-                    class="secondary wide"
-                    type="button">
-
-              Trouver mes points relais
-
-            </button>
-
-            <div id="points"
-                 aria-live="polite">
-            </div>
-
-          </div>
-
+            <div class="entry-total" id="entryTotal" hidden><span>Articles (hors livraison)</span><strong id="entryTotalValue">—</strong></div>
+            <button type="submit" class="primary" id="continueDraft" disabled>Continuer vers la livraison <span aria-hidden="true">→</span></button>
+            <button type="button" class="secondary" id="addMore" hidden disabled>+ Ajouter une autre référence</button>
+            <button type="button" class="text-btn" id="clearDraft" hidden>Effacer la saisie</button>
+          </form>
         </section>
-
-        <!-- =========================================
-             RÉCAPITULATIF ET PAIEMENT STRIPE
-        ========================================== -->
-
-        <aside class="panel order-summary"
-               aria-labelledby="orderTitle">
-
-          <div class="section-top"><h2 id="orderTitle">Votre commande</h2><button id="editCart" type="button" class="text-btn">Modifier</button></div>
-
-          <div id="checkoutItems"></div>
-
-          <div class="summary">
-
-            <div class="summary-line">
-
-              <span>Articles</span>
-
-              <strong id="checkSubtotal">
-                0,00 €
-              </strong>
-
-            </div>
-
-            <div class="summary-line">
-
-              <span>Livraison</span>
-
-              <strong id="shippingFee">—</strong>
-
-            </div>
-
-            <div class="summary-line total">
-
-              <span>Total TTC</span>
-
-              <strong id="grandTotal">—</strong>
-
-            </div>
-
-          </div>
-
-          <!-- Acceptation des conditions générales -->
-
-          <label class="check">
-
-            <input id="accepted"
-                   type="checkbox"
-                   name="accepted"
-                   required>
-
-            <span>
-
-              J'accepte les
-
-              <a id="legalLink"
-                 target="_blank"
-                 rel="noopener noreferrer">
-
-                conditions générales de vente
-
-              </a>.
-
-            </span>
-
-          </label>
-
-          <div id="checkError"
-               class="error"
-               role="alert"
-               hidden>
-          </div>
-
-          <!--
-            Activation uniquement lorsque le serveur
-            confirme que le paiement est disponible.
-          -->
-
-          <button id="payBtn"
-                  class="primary wide"
-                  type="submit"
-                  disabled>
-
-            Commander et payer
-
-            <span aria-hidden="true">→</span>
-
-          </button>
-
-          <p id="paymentHint" class="hint" role="status"></p>
-          <p class="hint payment-note">
-
-            Paiement sécurisé via Stripe.
-            Aucun numéro de carte n'est saisi sur Vision House.
-
-          </p>
-
+        <aside id="basket" class="panel" hidden aria-labelledby="basketTitle">
+          <div class="section-head"><h2 id="basketTitle">Mon panier</h2><span class="muted" id="basketCount"></span></div>
+          <div id="cartItems" aria-live="polite"></div>
+          <div class="total-row"><span>Sous-total articles</span><strong id="cartSubtotal">0,00 €</strong></div>
+          <button type="button" id="cartCheckout" class="primary">Choisir ma livraison <span aria-hidden="true">→</span></button>
+          <button type="button" id="cartAdd" class="text-btn">Ajouter un article</button>
         </aside>
-
-      </form>
-
+      </div>
+      <p class="info-note">Votre demande sera vérifiée par Vision House avant tout paiement.</p>
     </section>
-
-    <!-- =========================================
-         CONFIRMATION DE COMMANDE
-
-         Le statut est vérifié côté serveur.
-         Un retour Stripe ne suffit pas à confirmer
-         qu'une commande a été payée.
-    ========================================== -->
-
-    <section id="confirmation"
-             class="panel confirmation"
-             aria-live="polite"
-             hidden>
+    <section id="delivery" aria-labelledby="deliveryTitle" hidden>
+      <button type="button" id="back" class="back">← Mes articles</button>
+      <nav class="steps" aria-label="Étapes de commande">
+        <span class="done"><b>✓</b> Articles</span><span aria-current="step"><b>2</b> Livraison</span><span><b>3</b> Confirmation</span>
+      </nav>
+      <div class="layout delivery-layout">
+        <form id="deliveryForm" method="post" class="panel" autocomplete="on">
+          <h1 id="deliveryTitle" tabindex="-1">Votre livraison</h1>
+          <p class="muted">Choisissez votre mode de livraison.</p>
+          <fieldset id="shipping">
+            <legend class="sr-only">Transporteur</legend>
+            <label class="ship-option" id="mondialOption"><input type="radio" name="shipping" value="mondial" required><img src="./assets/mondial.svg" alt="" width="58" height="35"><span><strong>Mondial Relay</strong><small>Point relais ou Locker</small></span><b id="mondialPrice">—</b></label>
+            <label class="ship-option" id="chronoOption"><input type="radio" name="shipping" value="chrono" required><img src="./assets/chrono.svg" alt="" width="58" height="35"><span><strong>Chronopost</strong><small>À domicile</small></span><b id="chronoPrice">—</b></label>
+          </fieldset>
+          <p class="muted small" id="shippingNote">Frais de livraison à confirmer selon le colis.</p>
+          <a id="ratesLink" class="rate-link" target="_blank" rel="noopener noreferrer" hidden>Tarifs du transporteur ↗</a>
+          <div id="relayPanel" class="relay-panel" hidden>
+            <h3>Votre point relais</h3>
+            <label class="relay-choice"><input type="radio" name="relayChoice" value="nearest" checked><span>Le point relais disponible le plus proche de mon adresse</span></label>
+            <label class="relay-choice"><input type="radio" name="relayChoice" value="specified"><span>Je souhaite un point relais précis</span></label>
+            <div id="relayDetailsPanel" hidden>
+              <a id="relayFinder" target="_blank" rel="noopener noreferrer">Rechercher un point relais ↗</a>
+              <label>Nom et adresse du point relais<textarea name="relayDetails" id="relayDetails" maxlength="240" rows="2" placeholder="Nom, adresse, code postal, ville"></textarea></label>
+            </div>
+            <p class="muted small">Le point relais définitif sera confirmé avec votre commande.</p>
+          </div>
+          <h2 class="contact-title">Vos coordonnées</h2>
+          <p class="muted">Sans création de compte.</p>
+          <div class="fields">
+            <label>Prénom<input name="first" autocomplete="given-name" maxlength="70" required></label>
+            <label>Nom<input name="last" autocomplete="family-name" maxlength="70" required></label>
+            <label class="full">E-mail<input type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required></label>
+            <label class="full">Téléphone<input type="tel" name="phone" autocomplete="tel" inputmode="tel" maxlength="30" required></label>
+            <label class="full">Adresse<input name="address" autocomplete="address-line1" maxlength="160" required></label>
+            <details class="full extra-address"><summary>+ Ajouter un complément d’adresse (facultatif)</summary><label class="sr-only" for="extraAddress">Complément d’adresse</label><input id="extraAddress" name="extra" autocomplete="address-line2" maxlength="100"></details>
+            <label>Code postal<input name="postal" autocomplete="postal-code" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" required></label>
+            <label>Ville<input name="city" autocomplete="address-level2" maxlength="80" required></label>
+          </div>
+          <p class="muted small">Livraison en France métropolitaine.</p>
+          <div class="privacy"><p>Vos coordonnées seront transmises à Vision House via Formspree uniquement pour traiter votre demande et vous recontacter.</p><a id="privacyLink" hidden target="_blank" rel="noopener noreferrer">Politique de confidentialité</a></div>
+          <div class="hidden-field" aria-hidden="true"><label>Ne pas remplir<input name="_gotcha" tabindex="-1" autocomplete="off"></label></div>
+          <p id="submitError" class="notice" role="alert" hidden></p>
+          <button id="sendOrder" class="primary desktop-submit" type="submit" disabled>Envoyer ma demande</button>
+          <p class="no-payment">Aucun montant n'est débité maintenant. Vision House vous contactera pour confirmer la disponibilité, les frais et le paiement.</p>
+        </form>
+        <details id="summaryPanel" class="panel summary-panel">
+          <summary class="review-heading"><span id="reviewLabel">Votre panier</span><strong id="reviewTotal">—</strong></summary>
+          <div class="section-head"><h2 id="summaryTitle">Récapitulatif</h2><button id="editCart" type="button" class="text-btn">Modifier</button></div>
+          <div id="summaryItems"></div>
+          <div class="total-row"><span>Articles</span><strong id="summarySubtotal">—</strong></div>
+          <div class="summary-fee"><span>Livraison</span><strong id="summaryFee">À choisir</strong></div>
+          <div class="total-row grand"><span id="summaryTotalLabel">Total hors livraison</span><strong id="summaryTotal">—</strong></div>
+          <p class="muted small" id="summaryNote">Prix et disponibilité à confirmer par Vision House.</p>
+        </details>
+      </div>
     </section>
-
+    <section id="confirmation" class="panel confirmation" hidden tabindex="-1">
+      <div class="success-mark" aria-hidden="true">✓</div>
+      <h1>Demande transmise !</h1>
+      <p>Merci pour votre commande live. Vision House vous contactera pour confirmer la disponibilité, la livraison et le règlement.</p>
+      <div class="receipt"><span>Votre référence de demande</span><strong id="receiptRef"></strong></div>
+      <p class="muted">Aucun paiement n'a été effectué.</p>
+      <button id="newOrder" type="button" class="primary">Nouvelle demande</button>
+    </section>
   </main>
-
-  <!-- =========================================
-       BARRE DE COMMANDE FIXE SUR MOBILE
-  ========================================== -->
-
-  <div id="mobileCart"
-       class="mobile-cart"
-       aria-label="Récapitulatif du panier"
-       hidden>
-
-    <div class="mobile-cart-total">
-
-      <span id="mobileCount">
-        0 article
-      </span>
-
-      <strong id="mobileTotal">
-        0,00 €
-      </strong>
-
-    </div>
-
-    <button id="mobileCheckout"
-            class="primary"
-            type="button">
-
-      Livraison &amp; paiement
-
-      <span aria-hidden="true">→</span>
-
-    </button>
-
-  </div>
-
-  <div id="mobilePay" class="mobile-cart mobile-pay" aria-label="Paiement de la commande" hidden>
-    <div class="mobile-cart-total"><span id="mobilePayLabel">Total TTC</span><strong id="mobilePayTotal">—</strong></div>
-    <button id="mobilePayBtn" class="primary" type="button">Continuer</button>
-  </div>
-
-  <!-- Notifications discrètes -->
-
-  <div id="toast"
-       class="toast"
-       role="status"
-       aria-live="polite"
-       hidden>
-  </div>
-
-  <!-- =========================================
-       PIED DE PAGE
-  ========================================== -->
-
-  <footer class="footer">
-
-    <span class="footer-brand">
-      VISION HOUSE
-    </span>
-
-    <nav aria-label="Informations légales et assistance">
-
-      <a id="footerLegal"
-         target="_blank"
-         rel="noopener noreferrer"
-         hidden>
-
-        Mentions légales et CGV
-
-      </a>
-
-      <span id="legalContact" hidden></span>
-      <a href="/admin.html">Espace gestion</a>
-
-    </nav>
-
-  </footer>
-
+  <div id="stickyShop" class="sticky" hidden><div><small id="stickyShopCount"></small><strong id="stickyShopTotal"></strong></div><button id="stickyCheckout" class="primary" type="button">Livraison →</button></div>
+  <div id="stickyDelivery" class="sticky" hidden><div><small id="stickyLabel">Articles hors livraison</small><strong id="stickyTotal">—</strong></div><button id="stickySend" type="submit" form="deliveryForm" class="primary" disabled>Envoyer ma demande</button></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <footer><span>VISION HOUSE</span><span>Live Media Shopping</span></footer>
 </body>
-
 </html>
