@@ -86,7 +86,13 @@ async function load(append = false) {
   if (!append) {
     $("products").replaceChildren(...data.products.map(p => {
       const row = el("div"); row.className = "admin-product";
-      row.append(el("span",p.ref+" · "+p.name+" · "+money(p.price)+" · "+p.stock+" disponible(s), "+p.reservedStock+" réservé(s)"),button("Modifier",async()=>editProduct(p))); return row;
+      row.append(el("span",p.ref+" · "+p.name+" · "+money(p.price)+" · "+p.stock+" disponible(s), "+p.reservedStock+" réservé(s)"),button("Modifier",async()=>editProduct(p)));
+      if (p.active && p.stock > 0) row.append(button("Copier le lien du live",async()=> {
+        const link = new URL("/",location.origin); link.searchParams.set("ref",p.ref);
+        if (!navigator.clipboard?.writeText) throw new Error("Copie indisponible sur ce navigateur.");
+        await navigator.clipboard.writeText(link.href); inform("Lien de la référence " + p.ref + " copié.");
+      }));
+      return row;
     }));
     const live = $("liveForm").elements; live.active.checked = data.live.active; live.title.value = data.live.title; live.featured.value = data.live.featured;
   }

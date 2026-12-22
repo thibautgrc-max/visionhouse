@@ -85,7 +85,9 @@ const state = {
   orderTimer: null,
   orderKey: null,
   orderRequest: 0,
-  searchTimer: null
+  searchTimer: null,
+  catalogLimit: 6,
+  pointLookupSignature: ""
 };
 
 
@@ -542,7 +544,7 @@ function renderLive() {
       "span",
       "",
       !state.connected
-        ? "Indisponible"
+        ? "Hors connexion"
         : state.live.active === true
           ? "En direct"
           : state.live.active === false
@@ -590,7 +592,7 @@ function renderLive() {
           });
         },
 
-        featured.stock < 1
+        remaining(featured) < 1 || Boolean(state.attempt)
       )
     );
   }
@@ -652,12 +654,13 @@ async function refreshCatalog() {
     });
 
     $("demoBanner").hidden = !state.demo;
+    $("retryCatalog").hidden = true;
 
     errorBox(
       "globalError",
 
       state.demo
-        ? "Catalogue de démonstration. Les paiements réels sont désactivés."
+        ? ""
         : !state.checkoutReady
           ? "Les commandes ne sont pas encore ouvertes."
           : ""
@@ -666,6 +669,7 @@ async function refreshCatalog() {
     if (changed) {
       renderLive();
       renderLegal();
+      renderCatalogList();
       lookup(false);
       renderCart();
 
@@ -677,6 +681,8 @@ async function refreshCatalog() {
   } catch (error) {
     state.connected = false;
     state.checkoutReady = false;
+    $("retryCatalog").hidden = false;
+    renderCatalogList();
 
     renderLive();
 
@@ -838,6 +844,55 @@ function quantityControl(
    RECHERCHE INSTANTANÉE PAR RÉFÉRENCE
 ========================================================== */
 
+// A live link can preselect a reference without placing an item or taking payment.
+function selectReference(ref) {
+  $("ref").value = ref;
+  state.selected = "";
+  lookup(true);
+  $("lookup").scrollIntoView({block:"start",behavior:"smooth"});
+}
+
+function availableProducts() {
+  return [...state.products.values()].filter(p => p.stock > 0)
+    .sort((a,b) => a.ref.localeCompare(b.ref,"fr",{numeric:true}));
+}
+
+function renderCatalogList() {
+  const panel = $("catalogPanel");
+  const list = $("catalogList");
+  const products = state.connected ? availableProducts() : [];
+  panel.hidden = !products.length;
+  $("catalogCount").textContent = products.length ? "(" + products.length + ")" : "";
+  $("catalogMore").hidden = products.length <= state.catalogLimit;
+  clear(list);
+  if (!panel.open || panel.hidden) return;
+  for (const product of products.slice(0, state.catalogLimit)) {
+    const card = el("article","browse-product");
+    card.append(productCard(product));
+    const action = button(remaining(product) > 0 ? "Choisir" : "Dans le panier",
+      "secondary browse-select", () => selectReference(product.ref), remaining(product)<1 || Boolean(state.attempt));
+    action.setAttribute("aria-label","Choisir " + product.name + ", référence " + product.ref);
+    card.append(action);
+    list.append(card);
+  }
+}
+
+function renderSearchMatches(ref) {
+  const box = $("searchMatches");
+  clear(box);
+  box.hidden = true;
+  if (!state.connected || !ref || !validRef(ref)) return;
+  const matches = availableProducts().filter(p => p.ref.startsWith(ref)).slice(0,5);
+  if (!matches.length) return;
+  box.hidden = false;
+  box.append(el("p","hint","Références proches"));
+  for (const product of matches) {
+    const item = button(product.ref + " · " + product.name + " · " + euro(product.price),
+      "match-button", () => selectReference(product.ref));
+    box.append(item);
+  }
+}
+
 function lookup(explicit = false) {
   const ref = refCode($("ref").value);
 
@@ -852,6 +907,7 @@ function lookup(explicit = false) {
   clear(result);
 
   result.hidden = true;
+  renderSearchMatches("");
 
   if (!ref) {
     msg.textContent = "";
@@ -873,6 +929,7 @@ function lookup(explicit = false) {
   const product = state.products.get(ref);
 
   if (!product) {
+    renderSearchMatches(ref);
     msg.textContent = explicit
       ? "Référence introuvable. Vérifiez le numéro annoncé."
       : "";
@@ -887,9 +944,9 @@ function lookup(explicit = false) {
     Math.min(state.qty, available)
   );
 
-  msg.textContent = product.stock
-    ? "Disponible · " + product.stock + " en stock"
-    : "Cet article est épuisé.";
+  msg.textContent = available > 0
+    ? "En stock · " + product.stock + " disponible(s)"
+    : product.stock === 0 ? "Cet article est épuisé." : "Quantité maximale disponible déjà dans votre panier.";
 
   result.hidden = false;
 
@@ -918,7 +975,7 @@ function lookup(explicit = false) {
 
     button(
       available > 0
-        ? "Ajouter au panier +"
+        ? "Ajouter · " + euro(product.price * state.qty)
         : "Indisponible",
 
       "primary",
@@ -972,6 +1029,8 @@ function addProduct(ref) {
 
   saveCart();
   renderCart();
+  renderCatalogList();
+  renderLive();
 
   $("ref").value = "";
   state.selected = "";
@@ -979,8 +1038,7 @@ function addProduct(ref) {
 
   $("product").hidden = true;
 
-  $("lookupMsg").textContent =
-    "Article ajouté. Ajoutez une autre référence si vous le souhaitez.";
+  $("lookupMsg").textContent = "Ajouté au panier. Vous pouvez saisir une autre référence.";
 
   toast("Réf. " + ref + " ajoutée au panier.");
 }
@@ -1017,6 +1075,7 @@ function cartInfo() {
     }
   }
 
+  if (subtotal > 99999999) valid = false;
   return {
     subtotal,
     known,
@@ -1058,6 +1117,8 @@ function updateQuantity(ref, delta) {
 
   saveCart();
   renderCart();
+  renderCatalogList();
+  renderLive();
 
   if (state.selected === ref) {
     lookup(false);
@@ -1263,6 +1324,40 @@ function canCheckout() {
 }
 
 
+function amountForCart(info) { return info.known ? euro(info.subtotal) : "—"; }
+
+function paymentBlocker() {
+  if (state.submitting) return { text:"Préparation du paiement…", target:null };
+  if (!canCheckout()) return { text:"Le panier ou les paiements ne sont pas disponibles.", target:"backBtn" };
+  const form = $("checkoutForm");
+  // Only test personal fields here; native form validation also runs at submit.
+  const invalid = [...form.querySelectorAll(".fields input")].find(input => !input.validity.valid);
+  if (invalid) return { text:"Complétez vos coordonnées.", field:invalid, target:null };
+  const method = currentShipping();
+  if (!method) return {text:"Choisissez votre mode de livraison.", target:"shipping"};
+  if (method.relay && (!state.pointId || state.pointAddress !== addressSignature()))
+    return {text:"Sélectionnez un point relais.", target:"relay"};
+  if (!$("accepted").checked || !state.legal.url)
+    return {text:"Acceptez les conditions générales avant de payer.", target:"accepted"};
+  const total = cartInfo().subtotal + method.price;
+  if (total < 50 || total > 99999999) return {text:"Le montant ne permet pas ce paiement.", target:"backBtn"};
+  if (state.attempt && !state.retryPayload) return {text:"Vérifiez votre commande en cours.", target:"backBtn"};
+  return null;
+}
+
+function mobilePayAction() {
+  if (state.submitting) return;
+  if (state.attempt && !state.retryPayload) return showOrder(state.attempt.key);
+  const blocker = paymentBlocker();
+  if (!blocker) return $("checkoutForm").requestSubmit($("payBtn"));
+  const target = blocker.field || $(blocker.target);
+  if (!target) return;
+  const focusable = target.matches("input,button") ? target : target.querySelector("input,button");
+  target.scrollIntoView({block:"center",behavior:"smooth"});
+  if (focusable) focusable.focus({preventScroll:true});
+  if (blocker.field) blocker.field.reportValidity();
+}
+
 function updateControls() {
   const info = cartInfo();
   const method = currentShipping();
@@ -1271,6 +1366,9 @@ function updateControls() {
     ? info.subtotal + method.price
     : null;
 
+  $("backBtn").disabled = state.submitting;
+  $("editCart").disabled = state.submitting;
+  $("cartJump").disabled = state.submitting;
   $("checkoutBtn").disabled =
     !state.attempt && !canCheckout();
 
@@ -1286,26 +1384,19 @@ function updateControls() {
   $("grandTotal").textContent =
     total === null ? "—" : euro(total);
 
-  const pointValid =
-    !method?.relay ||
-    (
-      state.pointId &&
-      state.pointAddress === addressSignature()
-    );
+  const blocker = paymentBlocker();
+  $("payBtn").disabled = Boolean(blocker);
+  $("payBtn").textContent = state.submitting
+    ? "Préparation du paiement…"
+    : total === null ? "Commander et payer"
+      : "Commander et payer " + euro(total) + " →";
+  $("paymentHint").textContent = blocker?.text || "";
+  $("mobilePay").hidden = state.screen !== "checkout";
+  $("mobilePayLabel").textContent = total === null ? "Articles · hors livraison" : "Total TTC";
+  $("mobilePayTotal").textContent = total === null ? amountForCart(info) : euro(total);
+  $("mobilePayBtn").disabled = state.submitting;
+  $("mobilePayBtn").textContent = state.submitting ? "Patientez…" : blocker ? "Continuer" : "Commander et payer";
 
-  $("payBtn").disabled =
-    !canCheckout() ||
-    !method ||
-    !pointValid ||
-    !$("accepted").checked ||
-    (Boolean(state.attempt) && !state.retryPayload);
-
-  $("payBtn").textContent =
-    state.submitting
-      ? "Préparation du paiement…"
-      : total === null
-        ? "Payer avec Stripe"
-        : "Payer " + euro(total) + " avec Stripe →";
 }
 
 
@@ -1344,12 +1435,16 @@ function openCheckout() {
 
   show("checkout");
   renderShipping();
+  maybeFindPoints();
+  $("checkoutTitle").setAttribute("tabindex","-1");
+  $("checkoutTitle").focus({preventScroll:true});
 
   errorBox("checkError");
 }
 
 
 function goShop() {
+  if (state.submitting) return;
   if (state.attempt) {
     return showOrder(state.attempt.key);
   }
@@ -1380,6 +1475,7 @@ function resetPoints(message = "") {
 
   state.pointId = "";
   state.pointAddress = "";
+  state.pointLookupSignature = "";
   state.points = [];
 
   $("points").textContent = message;
@@ -1434,11 +1530,11 @@ function renderShipping() {
       );
     }
 
-    label.append(
-      input,
-      text,
-      el("strong", "", euro(method.price))
-    );
+    const logo = el("img","carrier-logo");
+    logo.src = "./assets/" + (method.id === "mondial" ? "mondial" : "chrono") + ".svg";
+    logo.alt = "";
+    logo.width = 68; logo.height = 30;
+    label.append(input, logo, text, el("strong", "", euro(method.price)));
 
     container.append(label);
   }
@@ -1453,6 +1549,14 @@ function renderShipping() {
 /* ==========================================================
    RECHERCHE DES POINTS RELAIS
 ========================================================== */
+
+function maybeFindPoints() {
+  if (state.screen !== "checkout" || !state.connected || !currentShipping()?.relay) return;
+  const fields = $("checkoutForm").elements;
+  if (!/^\d{5}$/.test(fields.postal.value.trim()) || /^(97|98)/.test(fields.postal.value) || !fields.city.value.trim()) return;
+  if (state.pointLookupSignature === addressSignature()) return;
+  findPoints();
+}
 
 async function findPoints() {
   if (
@@ -1487,6 +1591,7 @@ async function findPoints() {
 
   const request = ++state.pointRequest;
   const signature = addressSignature();
+  state.pointLookupSignature = signature;
 
   $("findPoints").disabled = true;
 
@@ -1654,6 +1759,9 @@ function checkoutPayload() {
   }
 
   const info = cartInfo();
+  const expectedTotal = info.subtotal + method.price;
+
+  if (expectedTotal < 50 || expectedTotal > 99999999) throw new Error("Le montant ne permet pas ce paiement.");
 
   if (
     !info.valid ||
@@ -1677,8 +1785,7 @@ function checkoutPayload() {
 
     accepted: true,
 
-    expectedTotal:
-      info.subtotal + method.price
+    expectedTotal
   };
 }
 
@@ -1933,7 +2040,9 @@ function renderOrder(data, key) {
       el(
         "p",
         "hint",
-        "Votre paiement est confirmé. Nous préparons votre colis."
+        order.shipmentStatus === "delivered" ? "Votre paiement est confirmé. Votre colis est livré."
+          : order.shipmentStatus === "shipped" ? "Votre paiement est confirmé. Votre colis a été remis au transporteur."
+          : "Votre paiement est confirmé. Nous préparons votre colis."
       )
     );
 
@@ -2276,8 +2385,7 @@ async function showOrder(key) {
 
     if (
       error.status === 404 &&
-      state.attempt?.key === key &&
-      Date.now() - state.attempt.created > 90000
+      ((!state.attempt) || (state.attempt?.key === key && Date.now() - state.attempt.created > 90000))
     ) {
 
       clearAttempt();
@@ -2412,10 +2520,15 @@ $("mobileCheckout").addEventListener(
 );
 
 
-$("backBtn").addEventListener(
-  "click",
-  goShop
-);
+$("backBtn").addEventListener("click", goShop);
+$("editCart").addEventListener("click", () => { goShop(); if (!state.attempt) $("basket").scrollIntoView({block:"start"}); });
+$("mobilePayBtn").addEventListener("click", mobilePayAction);
+$("retryCatalog").addEventListener("click", refreshCatalog);
+$("catalogPanel").addEventListener("toggle", renderCatalogList);
+$("catalogMore").addEventListener("click", () => { state.catalogLimit += 6; renderCatalogList(); });
+$("checkoutForm").addEventListener("focusout", event => {
+  if (["city","postal"].includes(event.target.name) && !["city","postal"].includes(event.relatedTarget?.name)) maybeFindPoints();
+});
 
 
 $("checkoutForm").addEventListener(
@@ -2439,10 +2552,9 @@ $("shipping").addEventListener(
 
     resetPoints();
 
-    $("relay").hidden =
-      !currentShipping()?.relay;
-
+    $("relay").hidden = !currentShipping()?.relay;
     updateControls();
+    maybeFindPoints();
   }
 );
 
@@ -2540,8 +2652,12 @@ window.addEventListener(
 
     state.connected = false;
     state.checkoutReady = false;
+    $("retryCatalog").hidden = false;
+    renderCatalogList();
 
     renderLive();
+    lookup(false);
+    renderCart();
 
     errorBox(
       "globalError",
@@ -2574,7 +2690,10 @@ async function init() {
     return;
   }
 
+  const ref = refCode(new URLSearchParams(location.search).get("ref"));
+  if (validRef(ref)) $("ref").value = ref;
   await refreshCatalog();
+  if (validRef(ref)) lookup(true);
 }
 
 

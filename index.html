@@ -21,6 +21,7 @@
         content="Votre référence, votre panier, votre commande.">
 
 
+  <link rel="icon" type="image/webp" href="./assets/logo-mobile.webp">
   <link rel="stylesheet" href="./styles.css">
 
   <script type="module" src="./app.js"></script>
@@ -90,6 +91,8 @@
          hidden>
     </div>
 
+    <button id="retryCatalog" class="secondary wide retry-catalog" type="button" hidden>Réessayer la connexion</button>
+
     <div id="demoBanner"
          class="notice"
          role="status"
@@ -109,7 +112,10 @@
 
       <div class="hero">
 
-        <img class="hero-logo" src="./assets/logo.png" alt="Vision House" width="1254" height="1254" fetchpriority="high">
+        <picture class="hero-brand-picture">
+          <source srcset="./assets/logo-mobile.webp" type="image/webp">
+          <img class="hero-logo" src="./assets/logo.png" alt="Vision House" width="512" height="512" fetchpriority="high" decoding="async">
+        </picture>
 
         <div class="hero-copy">
 
@@ -117,6 +123,7 @@
             Achetez <em>en direct.</em>
           </h1>
 
+          <p class="hero-tagline">Retrouvez les articles du live et commandez en quelques gestes.</p>
           <p id="sessionTitle"
              class="session-title"
              hidden>
@@ -159,7 +166,7 @@
                   id="ref"
                   name="reference"
                   type="text"
-                  placeholder="Ex. 53"
+                  placeholder="Ex. : 53"
                   maxlength="24"
                   autocapitalize="characters"
                   spellcheck="false"
@@ -179,6 +186,7 @@
 
             </form>
 
+            <div id="searchMatches" class="search-matches" hidden></div>
             <p id="lookupMsg"
                class="hint"
                role="status"
@@ -224,6 +232,11 @@
 
           </section>
 
+          <details id="catalogPanel" class="panel catalog-panel" hidden>
+            <summary><span>Articles disponibles <span id="catalogCount" class="muted"></span></span></summary>
+            <div id="catalogList" class="catalog-list"></div>
+            <button type="button" class="secondary wide" id="catalogMore" hidden>Voir plus d’articles</button>
+          </details>
         </div>
 
         <!-- =========================================
@@ -330,6 +343,7 @@
             Vos coordonnées
           </h2>
 
+          <p class="hint checkout-intro">Sans création de compte. Ces informations seront utilisées pour votre commande.</p>
           <div class="fields">
 
             <label>
@@ -365,6 +379,9 @@
               <input
                 name="email"
                 type="email"
+                inputmode="email"
+                autocapitalize="off"
+                spellcheck="false"
                 autocomplete="email"
                 maxlength="254"
                 required
@@ -379,6 +396,7 @@
               <input
                 name="phone"
                 type="tel"
+                inputmode="tel"
                 autocomplete="tel"
                 maxlength="30"
                 required
@@ -401,7 +419,7 @@
 
             <label class="full">
 
-              Complément d'adresse (facultatif)
+              Complément (facultatif)
 
               <input
                 name="extra"
@@ -449,9 +467,12 @@
                SÉLECTION DU TRANSPORTEUR
           ========================================== -->
 
+          <div class="delivery-heading">
           <h2 id="shippingTitle">
             Mode de livraison
           </h2>
+          <span class="delivery-note">Choisissez votre option</span>
+          </div>
 
           <!--
             Mondial Relay ou Chronopost seront affichés
@@ -495,9 +516,7 @@
         <aside class="panel order-summary"
                aria-labelledby="orderTitle">
 
-          <h2 id="orderTitle">
-            Votre commande
-          </h2>
+          <div class="section-top"><h2 id="orderTitle">Votre commande</h2><button id="editCart" type="button" class="text-btn">Modifier</button></div>
 
           <div id="checkoutItems"></div>
 
@@ -572,12 +591,13 @@
                   type="submit"
                   disabled>
 
-            Payer avec Stripe
+            Commander et payer
 
             <span aria-hidden="true">→</span>
 
           </button>
 
+          <p id="paymentHint" class="hint" role="status"></p>
           <p class="hint payment-note">
 
             Paiement sécurisé via Stripe.
@@ -640,6 +660,11 @@
 
   </div>
 
+  <div id="mobilePay" class="mobile-cart mobile-pay" aria-label="Paiement de la commande" hidden>
+    <div class="mobile-cart-total"><span id="mobilePayLabel">Total TTC</span><strong id="mobilePayTotal">—</strong></div>
+    <button id="mobilePayBtn" class="primary" type="button">Continuer</button>
+  </div>
+
   <!-- Notifications discrètes -->
 
   <div id="toast"
@@ -659,7 +684,7 @@
       VISION HOUSE
     </span>
 
-    <nav aria-label="Informations légales">
+    <nav aria-label="Informations légales et assistance">
 
       <a id="footerLegal"
          target="_blank"

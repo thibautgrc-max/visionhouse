@@ -28,3 +28,9 @@ Les tests utilisent PostgreSQL embarqué PGlite sur une base jetable, avec un ad
 - https://docs.stripe.com/webhooks/signature
 - https://www.mondialrelay.fr/WebService/WebService.asmx?op=WSI4_PointRelais_Recherche
 - https://resend.com/docs
+
+## Tunnel de vente mobile
+
+Dans le centre de contrôle, le bouton « Copier le lien du live » produit un lien direct vers un article actif et disponible, de la forme `https://<domaine>/?ref=<reference>`. La recherche accepte également une référence partielle. Les clients peuvent parcourir le catalogue sans quitter le tunnel, commander plusieurs articles, choisir un mode de livraison et voir le total TTC avant Stripe. Le panier est conservé localement sans coordonnées personnelles ; les prix, stocks, modes de livraison et confirmations restent sous contrôle serveur. Le logo PNG d'origine est préservé ; une version WebP transparente de 512 px accélère le chargement mobile.
+
+Tests : `npm test` (intégration PostgreSQL embarquée, API fermée sans configuration et vérification cryptographique des signatures Stripe) ; `npx playwright install chromium` puis `npm run test:mobile` (Chromium local, cinq largeurs d'écran). Un Chromium déjà installé peut être indiqué avec `CHROMIUM_EXECUTABLE_PATH`. Le test mobile intercepte les routes API avec des fixtures isolées ; il ne contacte aucun service réel. Il couvre l'indisponibilité/reprise du catalogue, les références directes, les suggestions, les quantités, le relais, la validation de la livraison, le total et la confirmation de paiement. Ne pas traiter ces résultats comme un test commercial complet ; tester également sur appareils iOS/Android, navigateurs intégrés des réseaux sociaux et services de recette réels.
