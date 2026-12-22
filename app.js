@@ -1,1280 +1,2598 @@
-/* ══════════════════════════════════════════════════════════════
-   LES COLIBRIS — app.js v15.0
-   Architecture : CRO-First · Mobile-First · Stripe uniquement
-   Submit       : Formspree → redirection immédiate Stripe
-   Livraison    : Mondial Relay (4,99€) / Chronopost (8,99€)
-                  → Pas de sélection détaillée du point relais
-                  → Le relais est attribué/confirmé après commande
-   UX           : mobile summary sheet · réassurance premium · analytics-ready
-   ⚙ CONFIG     : modifiez uniquement les valeurs dans l'objet CONFIG ci-dessous
+/* ==========================================================
+   VISION HOUSE — LIVE COMMERCE
 
-   ──────────────────────────────────────────────────────────────
-   SYSTEME DE SUIVI COMMANDE (v14.0)
-   ──────────────────────────────────────────────────────────────
-   Chaque commande recoit une reference unique : VH-AAAA-MM-JJ-HHMMSS-XXXX
-   Exemple : VH-2026-04-13-154522-A7K2
+   Gestion du catalogue, du live, du panier, de la livraison
+   et du paiement sécurisé Stripe Checkout.
 
-   STATUTS COMMANDE (champ : statut_commande)
-   - "Client en attente de paiement"  : coordonnees recues, Stripe non finalise
-   - "Client paye"                    : paiement Stripe confirme (via webhook)
+   API : /api/gateway?action=...
 
-   STATUTS LOGISTIQUE (champ : statut_logistique)
-   - vide          : non defini avant confirmation paiement
-   - "A expedier"  : apres confirmation paiement Stripe
-   - "Bordereau cree" : apres generation du bordereau transporteur
+   Le serveur reste seul responsable des prix, des stocks,
+   de l'idempotence et de la confirmation des paiements.
+   Aucune clé privée ni transaction fictive dans ce fichier.
+========================================================== */
 
-   LIAISON STRIPE
-   - client_reference_id Stripe = reference_commande
-   - metadata Stripe            = { reference_commande }
-     Permet de relier chaque paiement Stripe a la bonne commande Formspree
-══════════════════════════════════════════════════════════════ */
-'use strict';
+const API = "/api/gateway";
+const CART_KEY = "vision_house_cart_v3";
+const ATTEMPT_KEY = "vision_house_checkout_v3";
 
-/* ─────────────────────────────────────────────────────────────
-   ⚙ CONFIGURATION CENTRALE
-   → Tous les paramètres modifiables sont ici, nulle part ailleurs
-───────────────────────────────────────────────────────────── */
-const CONFIG = {
-  /* Catalogue produits : REF_UPPERCASE → { price, name } */
-  products: {
-    QZ01: { price: 39,  name: 'Produit QZ01' },
-    DR02: { price: 119, name: 'Produit DR02' },
-    JB07: { price: 59,  name: 'Produit JB07' },
-    AL11: { price: 24,  name: 'Produit AL11' },
-  },
+const REFRESH_MS = 15000;
+const MAX_REFS = 25;
+const MAX_PER_REF = 25;
+const MAX_ITEMS = 50;
 
-  /* Options de livraison */
-  shipping: {
-    'mondial-relay': {
-      price:     4.99,
-      label:     'Mondial Relay',
-      labelLong: 'Mondial Relay — Point Relais',
-      delay:     '3–5 jours ouvrés',
-    },
-    'chronopost': {
-      price:     8.99,
-      label:     'Chronopost',
-      labelLong: 'Chronopost — Domicile J+1',
-      delay:     'J+1 avant 13h',
-    },
-  },
+const $ = id => document.getElementById(id);
 
-  /* ──────────────────────────────────────────────────────────
-     ⚙ LIEN STRIPE — Remplacez cette valeur avant mise en ligne
-     C'est l'unique endroit à modifier pour changer le lien Stripe.
-     Exemple : 'https://buy.stripe.com/test_abc123xyz'
-  ────────────────────────────────────────────────────────── */
-  stripeLink: 'https://book.stripe.com/14AaEXggDgqZfkkax9aR201',
-  /* ⚙ FORMSPREE — Endpoint de réception des commandes
-     ⚠ Doit correspondre à l'attribut action= du formulaire HTML.
-     La source de vérité reste le form.action du DOM (lire ci-dessous dans le handler submit). */
-  formspreeEndpoint: 'https://formspree.io/f/mdayoorr',
+const money = new Intl.NumberFormat("fr-FR", {
+  style: "currency",
+  currency: "EUR"
+});
 
-  /* ⚙ Réseaux sociaux — Remplacez avant mise en ligne */
-  social: {
-    snapchat: 'https://snapchat.com/t/b6h59xVV',
-    tiktok:   'https://www.tiktok.com/@visionhouse.fr?_r=1&_t=ZN-95t7GehXi9G',
-    whatnot:  'https://www.whatnot.com/s/vShpj5m4',
-  },
+const euro = cents => money.format(cents / 100);
 
-  /* Preuve sociale live */
-  socialProof:      { baseViewers: 135 },
-  popupFirstDelay:  9000,
-  popupMinInterval: 18000,
-  popupMaxInterval: 34000,
-  popupDisplayMs:   4800,
-  popupNames: ['Emma','Lucas','Camille','Théo','Lina','Nathan','Sarah','Julien','Inès','Maxime','Léa','Enzo','Manon','Hugo','Clara','Baptiste','Jade','Tom','Anaïs','Louis','Alice','Romain','Zoé','Antoine'],
-  popupTemplates: [
-    n       => `${n} vient de réserver`,
-    n       => `${n} a effectué une commande`,
-    n       => `${n} vient de commander`,
-    n       => `${n} a sécurisé son article`,
-    (n, ref) => ref ? `${n} vient de commander ${ref}` : `${n} vient de commander`,
-  ],
-};
+const refCode = value =>
+  String(value ?? "").trim().toUpperCase();
 
-/* ─────────────────────────────────────────────────────────────
-   STATE APPLICATIF
-───────────────────────────────────────────────────────────── */
+const validRef = value =>
+  /^[A-Z0-9][A-Z0-9_-]{0,23}$/.test(value);
+
+const validKey = value =>
+  typeof value === "string" &&
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+
+const clean = (value, limit = 120) =>
+  typeof value === "string"
+    ? value.trim().slice(0, limit)
+    : "";
+
+
+/* ==========================================================
+   ÉTAT DE L'APPLICATION
+========================================================== */
+
 const state = {
-  currentStep:  1,
-  productRef:   '',
-  productName:  '',
-  productPrice: 0,
-  isKnownRef:   false,
-  quantity:     1,
-  isSubmitting: false,
-  intentId:     '',
+  products: new Map(),
+  shipping: [],
 
-  /* ── Identifiants de commande ──────────────────────────────────────────────────
-     numeroCommande   : identifiant technique unique CMD-AAAA-MM-JJ-HHMMSS-XXXX
-                        Généré une seule fois par session, stable jusqu'au reset.
-     libelleCommande  : étiquette lisible pour vous, ex : "Commande du 13/04/2026 à 15:45"
-                        Affichée dans Formspree pour lecture immédiate.
-  ──────────────────────────────────────────────────────────────────────────── */
-  numeroCommande:   '',
-  libelleCommande:  '',
+  live: {
+    active: null,
+    title: "",
+    featured: ""
+  },
 
-  /* Livraison : Mondial Relay par défaut */
-  deliveryMode: 'mondial-relay',
+  legal: {},
+  cart: readCart(),
+  attempt: readAttempt(),
+  retryPayload: null,
 
-  /* Getters calculés */
-  get deliveryOption()   { return CONFIG.shipping[this.deliveryMode]; },
-  get deliveryPrice()    { return this.deliveryOption?.price ?? 4.99; },
-  get deliveryLabel()    { return this.deliveryOption?.label ?? 'Mondial Relay'; },
-  get deliveryLabelLong(){ return this.deliveryOption?.labelLong ?? 'Mondial Relay'; },
-  get subtotal()         { return this.productPrice * this.quantity; },
-  get total()            { return this.productPrice > 0 ? this.subtotal + this.deliveryPrice : 0; },
-  get hasProduct()       { return this.productPrice > 0; },
+  screen: "shop",
+  selected: "",
+  qty: 1,
+
+  shippingId: "",
+  pointId: "",
+  pointAddress: "",
+  points: [],
+  pointRequest: 0,
+
+  connected: false,
+  checkoutReady: false,
+  demo: false,
+  submitting: false,
+  catalogLoading: false,
+  catalogSignature: "",
+
+  toastTimer: null,
+  orderTimer: null,
+  orderKey: null,
+  orderRequest: 0,
+  searchTimer: null
 };
 
-/* ─────────────────────────────────────────────────────────────
-   UTILITAIRES
-───────────────────────────────────────────────────────────── */
-const $id = (id) => document.getElementById(id);
-const fmt = { euro: (v) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(v) };
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+/* ==========================================================
+   CONSERVATION DU PANIER
 
-/* ─────────────────────────────────────────────────────────────
-   ANALYTICS — Couche légère prête pour GA4 / Meta / TikTok
-   Pour activer : décommentez les lignes correspondantes
-───────────────────────────────────────────────────────────── */
-function track(event, params = {}) {
-  const payload = { ...params, intent_id: state.intentId, timestamp: Date.now() };
-  // if (typeof gtag !== 'undefined') gtag('event', event, payload);
-  // if (typeof fbq !== 'undefined') fbq('track', event, payload);
-  // if (typeof ttq !== 'undefined') ttq.track(event, payload);
-  // console.debug('[track]', event, payload);
-}
+   Stockage local des références et quantités uniquement.
+   Aucun prix ni renseignement personnel n'est enregistré.
+========================================================== */
 
-/* ─────────────────────────────────────────────────────────────
-   INTENT ID — Identifiant unique de commande
-───────────────────────────────────────────────────────────── */
-function generateIntentId() {
-  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `LC-${Date.now()}-${rand}`;
-}
-
-/* ─────────────────────────────────────────────────────────────
-   RÉFÉRENCE COMMANDE — Identifiant unique lisible et traçable
-   Format  : VH-AAAA-MM-JJ-HHMMSS-XXXX
-   Exemple : VH-2026-04-13-154522-A7K2
-
-   Usage :
-   - Injectée dans Formspree (champ reference_commande)
-   - Doit être passée en client_reference_id dans le lien Stripe
-   - Permet de relier chaque paiement Stripe à la bonne commande
-───────────────────────────────────────────────────────────── */
-/* ─────────────────────────────────────────────────────────────
-   NUMÉRO DE COMMANDE — Identifiant administratif unique
-   Format  : CMD-AAAA-MM-JJ-HHMMSS-XXXX
-   Exemple : CMD-2026-04-13-154522-A7K2
-
-   Robustesse : horodatage milliseconde + 4 caractères aléatoires
-   → Collision quasi impossible même avec beaucoup de commandes simultanées
-
-   Note importante sur la numérotation séquentielle :
-   Un compteur "Commande 1, Commande 2..." fiable à 100% nécessite
-   un backend avec base de données. Côté front seul (plusieurs appareils,
-   plusieurs onglets), il est impossible de garantir l'unicité séquentielle.
-   Choix retenu : identifiant horodaté lisible + suffixe aléatoire.
-   → Toutes vos commandes sont triables par date de réception dans Formspree.
-───────────────────────────────────────────────────────────── */
-function generateNumeroCommande() {
-  const now  = new Date();
-  const pad  = (n, len = 2) => String(n).padStart(len, '0');
-  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `CMD-${date}-${time}-${rand}`;
-}
-
-/* ─────────────────────────────────────────────────────────────
-   LIBELLÉ DE COMMANDE — Étiquette lisible pour vous
-   Exemple : "Commande du 13/04/2026 à 15:45:22"
-   → Affiché dans Formspree pour identification immédiate
-───────────────────────────────────────────────────────────── */
-function generateLibelleCommande() {
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const j   = pad(now.getDate());
-  const m   = pad(now.getMonth() + 1);
-  const a   = now.getFullYear();
-  const h   = pad(now.getHours());
-  const mn  = pad(now.getMinutes());
-  const s   = pad(now.getSeconds());
-  return `Commande du ${j}/${m}/${a} à ${h}:${mn}:${s}`;
-}
-
-function animateNumber(el, from, to, duration = 320) {
-  if (!el) return;
-  if (from === to || Number.isNaN(from) || Number.isNaN(to)) {
-    el.textContent = (to === 0 || Number.isNaN(to)) ? '—' : Math.round(to);
-    return;
-  }
-  const start = performance.now();
-  const tick = (now) => {
-    const p    = Math.min((now - start) / duration, 1);
-    const ease = p < 0.5 ? 2 * p * p : -1 + (4 - 2 * p) * p;
-    el.textContent = Math.round(from + (to - from) * ease);
-    if (p < 1) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-
-function bump(el, cls = 'bump') {
-  if (!el) return;
-  el.classList.remove(cls);
-  void el.offsetWidth;
-  el.classList.add(cls);
-  setTimeout(() => el.classList.remove(cls), 440);
-}
-
-function flashPriceCard(newVal) {
-  const el = $id('amountDisplay');
-  if (!el) return;
-  const prev = parseFloat(el.dataset.prevVal || '0');
-  el.dataset.prevVal = String(newVal);
-  el.classList.add('animating');
-  setTimeout(() => {
-    el.classList.remove('animating');
-    animateNumber(el, prev, newVal);
-  }, 110);
-}
-
-function updateProgress() {
-  const ids = ['reference','prenom','nom','email','telephone','adresse1','ville','code_postal'];
-  const filled = ids.filter((id) => ($id(id)?.value || '').trim().length > 0).length;
-  const pct  = Math.round((filled / ids.length) * 100);
-  const bar  = $id('progressBar');
-  if (bar) bar.style.width = `${pct}%`;
-  bar?.parentElement?.setAttribute('aria-valuenow', String(pct));
-}
-
-function updateMobileBar(step = state.currentStep) {
-  const btn = $id('mbbCta');
-  if (!btn) return;
-  const labels = { 1: 'Continuer →', 2: 'Continuer →', 3: 'Continuer →', 4: 'Payer →' };
-  btn.textContent = labels[step] || 'Commander →';
-  btn.setAttribute('aria-label', labels[step] || 'Commander');
-}
-
-function updateSummarySheet() {
-  const data = {
-    mobSheetRef:           state.productRef || '—',
-    mobSheetName:          state.productName || state.productRef || '—',
-    mobSheetQty:           `×${state.quantity}`,
-    mobSheetAmount:        state.hasProduct ? fmt.euro(state.subtotal) : '—',
-    mobSheetShipping:      fmt.euro(state.deliveryPrice),
-    mobSheetTotal:         state.hasProduct ? fmt.euro(state.total) : '—',
-    mobSheetDeliveryLabel: state.deliveryLabel,
-  };
-  Object.entries(data).forEach(([id, val]) => {
-    const el = $id(id);
-    if (el) el.textContent = val;
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   RENDER — Propagation complète de l'état dans le DOM
-───────────────────────────────────────────────────────────── */
-function render() {
-  const hasProduct = state.hasProduct;
-
-  /* ── Price card ── */
-  $id('amountCard')?.classList.toggle('has-value', hasProduct);
-  const amountDisplay = $id('amountDisplay');
-  if (amountDisplay) {
-    if (hasProduct) {
-      const prev = parseFloat(amountDisplay.dataset.prevVal || '0');
-      if (prev !== state.productPrice) flashPriceCard(state.productPrice);
-      else amountDisplay.textContent = Math.round(state.productPrice);
-    } else {
-      amountDisplay.textContent = '—';
-      amountDisplay.dataset.prevVal = '0';
-    }
-  }
-  if ($id('amountCurrency')) $id('amountCurrency').textContent = hasProduct ? '€' : '';
-  if ($id('amountHint')) {
-    $id('amountHint').textContent = hasProduct
-      ? `✓ ${state.productName || state.productRef} — ${fmt.euro(state.subtotal)}`
-      : 'Entrez votre référence';
-  }
-  if ($id('amountQtyDisplay')) {
-    const next = `×${state.quantity}`;
-    if ($id('amountQtyDisplay').textContent !== next) {
-      $id('amountQtyDisplay').textContent = next;
-      bump($id('amountQtyDisplay'));
-    }
-  }
-  if ($id('urgencyStrip')) $id('urgencyStrip').hidden = !hasProduct;
-  if ($id('urgencyText') && hasProduct) {
-    $id('urgencyText').textContent = `${state.productRef || 'Article'} — article prêt à être confirmé`;
-  }
-
-  /* ── Note relais : visible uniquement si Mondial Relay sélectionné ── */
-  const mrNote = $id('mrRelayNote');
-  if (mrNote) mrNote.hidden = state.deliveryMode !== 'mondial-relay';
-
-  /* ── Toutes les valeurs DOM ── */
-  const shippingStr = fmt.euro(state.deliveryPrice);
-  const totalStr    = hasProduct ? fmt.euro(state.total) : '—';
-
-  const pairs = {
-    /* Step 4 */
-    summaryRef:           state.productRef || '—',
-    summaryName:          state.productName || state.productRef || '—',
-    summaryAmount:        hasProduct ? fmt.euro(state.subtotal) : '—',
-    summaryShipping:      shippingStr,
-    summaryTotal:         totalStr,
-    summaryDeliveryLabel: state.deliveryLabelLong,
-
-    /* Sidebar */
-    sbRef:                state.productRef || '—',
-    sbName:               state.productName || (state.productRef || 'Entrez une référence'),
-    sbAmount:             hasProduct ? fmt.euro(state.subtotal) : '—',
-    sbShipping:           shippingStr,
-    sbTotal:              totalStr,
-    sbDeliveryLabel:      state.deliveryLabel,
-
-    /* Mobile bar */
-    mbbRef:               hasProduct ? state.productRef : 'Récapitulatif',
-
-    /* Hidden fields Formspree */
-    hiddenAmount:         state.subtotal.toFixed(2),  // montant_produit = prix × quantité
-    hiddenQuantity:       String(state.quantity),
-    hiddenShipping:       state.deliveryPrice.toFixed(2),
-    hiddenTotal:          state.total.toFixed(2),
-    hiddenPaymentMode:    'stripe',
-    hiddenIntentId:       state.intentId,
-    hiddenDeliveryMode:   state.deliveryMode,
-    hiddenTransporter:    state.deliveryLabel,
-
-    /* ── Champs produit & commande ── */
-    hiddenRefProduit:       ($id('reference')?.value || '').trim().toUpperCase() || state.productRef,
-    hiddenNumeroCommande:   state.numeroCommande,
-    hiddenLibelleCommande:  state.libelleCommande,
-    /* statut_commande et statut_logistique sont forcés via data.set() dans le handler submit
-       pour garantir qu'ils ne peuvent jamais être incorrects avant envoi à Formspree */
-  };
-
-  Object.entries(pairs).forEach(([id, val]) => {
-    const el = $id(id);
-    if (!el) return;
-    if ('value' in el) el.value = val;
-    else el.textContent = val;
-  });
-
-  if ($id('summaryQty')) {
-    $id('summaryQty').textContent = `×${state.quantity}`;
-    $id('summaryQty').style.display = state.quantity > 1 ? '' : 'none';
-  }
-
-  /* Mobile total avec bump */
-  if ($id('mbbTotal')) {
-    const next = hasProduct ? fmt.euro(state.total) : '—';
-    if ($id('mbbTotal').textContent !== next) {
-      $id('mbbTotal').textContent = next;
-      bump($id('mbbTotal'));
-    }
-  }
-
-  updateSummarySheet();
-
-  /* Sidebar Stripe CTA — visible uniquement au step 4 avec produit */
-  if ($id('sidebarStripeLink')) {
-    $id('sidebarStripeLink').classList.toggle('hidden', !hasProduct || state.currentStep !== 4);
-  }
-
-  updateProgress();
-  updateMobileBar();
-}
-
-/* ─────────────────────────────────────────────────────────────
-   NAVIGATION STEPS
-───────────────────────────────────────────────────────────── */
-function goToStep(n) {
-  state.currentStep = n;
-
-  for (let i = 1; i <= 4; i++) {
-    const el = $id(`step${i}`);
-    if (el) el.hidden = i !== n;
-  }
-  for (let i = 1; i <= 4; i++) {
-    const item = $id(`sn${i}`);
-    if (!item) continue;
-    item.classList.remove('active', 'done');
-    item.removeAttribute('aria-current');
-    item.tabIndex = (i <= n) ? 0 : -1;
-    if (i === n) {
-      item.classList.add('active');
-      item.setAttribute('aria-current', 'step');
-    } else if (i < n) {
-      item.classList.add('done');
-    }
-  }
-  for (let i = 1; i <= 3; i++) {
-    $id(`snLine${i}`)?.classList.toggle('filled', i < n);
-  }
-
-  const stepNames = {
-    1: 'vue_step_produit',
-    2: 'vue_step_coordonnees',
-    3: 'vue_step_adresse',
-    4: 'vue_step_paiement',
-  };
-  if (stepNames[n]) track(stepNames[n], { step: n });
-
-  document.dispatchEvent(new CustomEvent('close-mobile-sheet'));
-  updateMobileBar(n);
-
-  /* Mise à jour sidebar CTA */
-  render();
-}
-
-/* ─────────────────────────────────────────────────────────────
-   VALIDATION
-───────────────────────────────────────────────────────────── */
-function showErr(id, msg) {
-  const el = $id(id);
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.add('visible');
-  const input = $id(id.replace('Error', ''));
-  input?.classList.add('invalid');
-  input?.classList.remove('valid');
-}
-
-function clearErr(id) {
-  const el = $id(id);
-  if (!el) return;
-  el.textContent = '';
-  el.classList.remove('visible');
-  $id(id.replace('Error', ''))?.classList.remove('invalid');
-}
-
-function markValid(id) {
-  const input = $id(id);
-  if (input) {
-    input.classList.add('valid');
-    input.classList.remove('invalid');
-  }
-}
-
-function validateStep(step) {
-  let ok = true;
-
-  if (step === 1) {
-    const ref = ($id('reference')?.value || '').trim();
-    if (!ref) {
-      showErr('referenceError', 'Veuillez entrer une référence produit.');
-      $id('reference')?.focus();
-      return false;
-    }
-    if (!state.isKnownRef && !$id('customPriceField')?.hidden) {
-      const p = parseFloat($id('prix_unitaire')?.value || '0');
-      if (p <= 0) {
-        showErr('prix_unitaireError', 'Veuillez entrer un prix valide.');
-        $id('prix_unitaire')?.focus();
-        return false;
-      }
-    }
-  }
-
-  if (step === 2) {
-    ['prenom','nom','email','telephone'].forEach((id) => {
-      const el = $id(id);
-      if (!el) return;
-      const v = el.value.trim();
-      if (!v) {
-        showErr(`${id}Error`, 'Ce champ est requis.');
-        if (ok) { el.focus(); ok = false; }
-      } else if (id === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
-        showErr('emailError', 'Email invalide.');
-        if (ok) { el.focus(); ok = false; }
-      } else if (id === 'telephone' && v.replace(/\s/g,'').length < 8) {
-        showErr('telephoneError', 'Numéro trop court.');
-        if (ok) { el.focus(); ok = false; }
-      }
-    });
-  }
-
-  if (step === 3) {
-    ['adresse1','ville','code_postal'].forEach((id) => {
-      const el = $id(id);
-      if (!el) return;
-      const v = el.value.trim();
-      if (!v) {
-        showErr(`${id}Error`, 'Ce champ est requis.');
-        if (ok) { el.focus(); ok = false; }
-      } else if (id === 'code_postal' && v.replace(/\s/g,'').length < 4) {
-        showErr('code_postalError', 'Code postal invalide.');
-        if (ok) { el.focus(); ok = false; }
-      }
-    });
-  }
-
-  return ok;
-}
-
-/* ─────────────────────────────────────────────────────────────
-   LIVRAISON — Interactivité des cartes de mode
-   → Pas de sélection de point relais : Mondial Relay reste une
-     option simple, le relais est confirmé après paiement.
-───────────────────────────────────────────────────────────── */
-function initDeliveryChoice() {
-  const cards = document.querySelectorAll('.delivery-mode-card[data-mode]');
-  if (!cards.length) return;
-
-  function selectMode(mode) {
-    if (state.deliveryMode === mode) return;
-    state.deliveryMode = mode;
-    track('choix_livraison', { mode, price: state.deliveryPrice });
-
-    /* MAJ visuelle des cartes */
-    cards.forEach((card) => {
-      const isActive = card.dataset.mode === mode;
-      card.classList.toggle('active', isActive);
-      card.setAttribute('aria-checked', String(isActive));
-    });
-
-    /* Recalcul des totaux + visibilité de la note Mondial Relay */
-    render();
-  }
-
-  cards.forEach((card) => {
-    card.addEventListener('click', () => selectMode(card.dataset.mode));
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        selectMode(card.dataset.mode);
-      }
-    });
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   RÉFÉRENCE PRODUIT
-───────────────────────────────────────────────────────────── */
-function handleReference() {
-  const raw     = ($id('reference')?.value || '').trim();
-  const upper   = raw.toUpperCase();
-  const product = CONFIG.products[upper];
-
-  state.productRef = raw;
-
-  const icon   = $id('refIcon');
-  const hint   = $id('refHint');
-  const input  = $id('reference');
-  const custom = $id('customPriceField');
-
-  if (product) {
-    state.isKnownRef   = true;
-    state.productName  = product.name;
-    state.productPrice = product.price;
-
-    input?.classList.add('valid');
-    input?.classList.remove('invalid');
-    if (icon) { icon.textContent = '✓'; icon.style.color = 'var(--green)'; }
-    if (hint) { hint.textContent = `Article détecté — ${product.name}`; hint.style.color = 'var(--green)'; }
-    if (custom) custom.hidden = true;
-
-  } else if (raw.length > 0) {
-    state.isKnownRef   = false;
-    state.productName  = raw;
-    state.productPrice = parseFloat($id('prix_unitaire')?.value || '0') || 0;
-
-    input?.classList.remove('valid', 'invalid');
-    if (icon) { icon.textContent = '€'; icon.style.color = 'var(--gold-dk)'; }
-    if (hint) { hint.textContent = 'Référence libre — entrez le prix annoncé pour continuer.'; hint.style.color = ''; }
-    if (custom) custom.hidden = false;
-
-  } else {
-    state.isKnownRef   = false;
-    state.productName  = '';
-    state.productPrice = 0;
-
-    input?.classList.remove('valid','invalid');
-    if (icon) { icon.textContent = ''; icon.style.color = ''; }
-    if (hint) { hint.textContent = 'Référence vue en live ou en vente privée.'; hint.style.color = ''; }
-    if (custom) custom.hidden = true;
-  }
-
-  clearErr('referenceError');
-  render();
-}
-
-function handlePriceInput() {
-  state.productPrice = Math.max(0, parseFloat($id('prix_unitaire')?.value || '0') || 0);
-  if (!state.isKnownRef) state.productName = state.productRef || '';
-  clearErr('prix_unitaireError');
-  render();
-}
-
-function setQuantity(qty) {
-  state.quantity = Math.max(1, Math.min(99, qty));
-  if ($id('quantite')) $id('quantite').value = String(state.quantity);
-  render();
-}
-
-/* ─────────────────────────────────────────────────────────────
-   SUMMARY BARS (entre étapes)
-───────────────────────────────────────────────────────────── */
-function renderStep1Summary() {
-  const el = $id('step1Summary');
-  if (!el) return;
-  const ref   = state.productRef || '—';
-  const total = state.hasProduct ? fmt.euro(state.total) : '—';
-  el.innerHTML = `
-    <span class="ss-check" aria-hidden="true">
-      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="20 6 9 17 4 12"/>
-      </svg>
-    </span>
-    <span class="ss-text">${escapeHtml(ref)} · Qté ${state.quantity} · ${total}</span>
-    <span class="ss-edit" data-edit="1" role="button" tabindex="0">Modifier</span>
-  `;
-  const edit = el.querySelector('[data-edit]');
-  edit?.addEventListener('click', () => goToStep(1));
-  edit?.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') goToStep(1); });
-}
-
-function renderStep2Summary() {
-  const el = $id('step2Summary');
-  if (!el) return;
-  const prenom = ($id('prenom')?.value || '').trim();
-  const email  = ($id('email')?.value  || '').trim();
-  el.innerHTML = `
-    <span class="ss-check" aria-hidden="true">
-      <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="20 6 9 17 4 12"/>
-      </svg>
-    </span>
-    <span class="ss-text">${escapeHtml(prenom)} · ${escapeHtml(email)}</span>
-    <span class="ss-edit" data-edit="2" role="button" tabindex="0">Modifier</span>
-  `;
-  const edit = el.querySelector('[data-edit]');
-  edit?.addEventListener('click', () => goToStep(2));
-  edit?.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') goToStep(2); });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   STRIPE — Synchronisation du lien dans tous les points de contact
-   CONFIG.stripeLink est l'unique source de vérité.
-   À modifier uniquement dans CONFIG ci-dessus.
-───────────────────────────────────────────────────────────── */
-function syncStripeLink() {
-  /* Sidebar CTA */
-  const sidebarLink = $id('sidebarStripeLink');
-  if (sidebarLink) sidebarLink.href = CONFIG.stripeLink;
-  /* Le bouton submit (#submitBtn) redirige via window.location.href = CONFIG.stripeLink
-     dans le handler submit — pas besoin de href sur un <button type="submit"> */
-}
-
-/* ─────────────────────────────────────────────────────────────
-   RIPPLE EFFECT
-───────────────────────────────────────────────────────────── */
-function initRipple() {
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.js-ripple');
-    if (!btn) return;
-    const rect   = btn.getBoundingClientRect();
-    const size   = Math.max(rect.width, rect.height) * 2;
-    const x      = e.clientX - rect.left  - size / 2;
-    const y      = e.clientY - rect.top   - size / 2;
-    const ripple = document.createElement('span');
-    ripple.className = 'ripple-circle';
-    ripple.style.cssText = `width:${size}px;height:${size}px;left:${x}px;top:${y}px`;
-    btn.appendChild(ripple);
-    setTimeout(() => ripple.remove(), 620);
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   INLINE VALIDATION
-───────────────────────────────────────────────────────────── */
-function initInlineValidation() {
-  const rules = {
-    email:       { regex: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, msg: 'Email invalide.' },
-    telephone:   { minLen: 8, msg: 'Numéro trop court.' },
-    code_postal: { minLen: 4, msg: 'Code postal invalide.' },
-  };
-
-  ['prenom','nom','email','telephone','adresse1','ville','code_postal'].forEach((id) => {
-    const el = $id(id);
-    if (!el) return;
-    el.addEventListener('blur', () => {
-      const v = el.value.trim();
-      const errId = `${id}Error`;
-      if (!v) return showErr(errId, 'Ce champ est requis.');
-      const rule = rules[id];
-      if (rule?.regex && !rule.regex.test(v)) return showErr(errId, rule.msg);
-      if (rule?.minLen && v.replace(/\s/g,'').length < rule.minLen) return showErr(errId, rule.msg);
-      clearErr(errId);
-      markValid(id);
-      updateProgress();
-    });
-    el.addEventListener('input', () => {
-      clearErr(`${id}Error`);
-      updateProgress();
-    });
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   AUTOSAVE (localStorage)
-───────────────────────────────────────────────────────────── */
-function initAutosave() {
-  const key    = 'lo_draft_v15';
-  const fields = ['prenom','nom','email','telephone','adresse1','adresse2','ville','code_postal','pseudo','reference','prix_unitaire'];
+function readCart() {
+  const result = new Map();
 
   try {
-    const saved = JSON.parse(localStorage.getItem(key) || '{}');
-    fields.forEach((id) => {
-      const el = $id(id);
-      if (el && saved[id]) el.value = saved[id];
-    });
-  } catch (_) {}
+    const raw = JSON.parse(
+      localStorage.getItem(CART_KEY) || "[]"
+    );
 
-  fields.forEach((id) => {
-    $id(id)?.addEventListener('input', () => {
-      try {
-        const draft = {};
-        fields.forEach((fid) => {
-          const field = $id(fid);
-          if (field?.value) draft[fid] = field.value;
-        });
-        localStorage.setItem(key, JSON.stringify(draft));
-      } catch (_) {}
-    });
-  });
-}
+    if (!Array.isArray(raw)) return result;
 
-/* ─────────────────────────────────────────────────────────────
-   MOBILE SUMMARY SHEET
-───────────────────────────────────────────────────────────── */
-function initMobileSummarySheet() {
-  const trigger  = $id('mobSummaryTrigger');
-  const sheet    = $id('mobSummarySheet');
-  const backdrop = $id('mobSheetBackdrop');
-  const closeBtn = $id('mobSheetClose');
+    for (const item of raw) {
+      const ref = refCode(item?.ref);
 
-  if (!trigger || !sheet || !backdrop) return;
+      if (
+        !validRef(ref) ||
+        !Number.isInteger(item?.qty) ||
+        item.qty < 1
+      ) continue;
 
-  const close = () => {
-    if (sheet.hidden) return;
-    sheet.classList.remove('is-open');
-    backdrop.classList.remove('is-open');
-    trigger.setAttribute('aria-expanded', 'false');
-    sheet.setAttribute('aria-hidden', 'true');
-    document.body.style.overflow = '';
-    setTimeout(() => {
-      if (!sheet.classList.contains('is-open')) {
-        sheet.hidden    = true;
-        backdrop.hidden = true;
-      }
-    }, 240);
-  };
-
-  const open = () => {
-    updateSummarySheet();
-    backdrop.hidden = false;
-    sheet.hidden    = false;
-    requestAnimationFrame(() => {
-      backdrop.classList.add('is-open');
-      sheet.classList.add('is-open');
-    });
-    trigger.setAttribute('aria-expanded', 'true');
-    sheet.setAttribute('aria-hidden', 'false');
-    document.body.style.overflow = 'hidden';
-  };
-
-  trigger.addEventListener('click', open);
-  closeBtn?.addEventListener('click', close);
-  backdrop.addEventListener('click', close);
-  document.addEventListener('close-mobile-sheet', close);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !sheet.hidden) close();
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   SOCIAL PROOF — Compteur de visiteurs live
-───────────────────────────────────────────────────────────── */
-function initSocialProof() {
-  let viewers = CONFIG.socialProof.baseViewers + Math.floor(Math.random() * 20);
-  const el = $id('liveViewers');
-  if (el) el.textContent = String(viewers);
-
-  setInterval(() => {
-    const delta = Math.floor(Math.random() * 7) - 3;
-    viewers = Math.max(75, viewers + delta);
-    if (!el) return;
-    const current = parseInt(el.textContent || String(viewers), 10) || viewers;
-    animateNumber(el, current, viewers, 500);
-  }, 8000);
-}
-
-/* ─────────────────────────────────────────────────────────────
-   PURCHASE POPUP — Preuve sociale temps réel
-───────────────────────────────────────────────────────────── */
-function initPurchasePopup() {
-  const popup = $id('purchasePopup');
-  if (!popup) return;
-
-  const refs = Object.keys(CONFIG.products);
-  const rand = (arr) => arr[Math.floor(Math.random() * arr.length)];
-
-  const showNext = () => {
-    const name = rand(CONFIG.popupNames);
-    const tpl  = rand(CONFIG.popupTemplates);
-    const ref  = Math.random() < 0.4 ? rand(refs) : null;
-    const msg  = tpl(name, ref);
-
-    $id('ppName').textContent    = name;
-    $id('ppProduct').textContent = msg.startsWith(name) ? msg.slice(name.length).trim() : msg;
-    $id('ppTime').textContent    = "à l'instant";
-
-    popup.classList.add('show');
-    setTimeout(() => popup.classList.remove('show'), CONFIG.popupDisplayMs);
-
-    const next = CONFIG.popupMinInterval + Math.floor(Math.random() * (CONFIG.popupMaxInterval - CONFIG.popupMinInterval));
-    setTimeout(showNext, next + CONFIG.popupDisplayMs + 400);
-  };
-
-  setTimeout(showNext, CONFIG.popupFirstDelay);
-}
-
-/* ─────────────────────────────────────────────────────────────
-   SCROLL REVEAL — Social hub + cards
-───────────────────────────────────────────────────────────── */
-function initScrollReveal() {
-  if (!('IntersectionObserver' in window)) return;
-  const targets = document.querySelectorAll('.social-card, .social-hub-head');
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add('reveal', 'revealed');
-      io.unobserve(entry.target);
-    });
-  }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
-  targets.forEach((el) => io.observe(el));
-}
-
-/* ─────────────────────────────────────────────────────────────
-   RESET
-───────────────────────────────────────────────────────────── */
-function initReset() {
-  $id('resetAllBtn')?.addEventListener('click', () => {
-    state.currentStep  = 1;
-    state.productRef   = '';
-    state.productName  = '';
-    state.productPrice = 0;
-    state.isKnownRef   = false;
-    state.quantity     = 1;
-    state.isSubmitting = false;
-    state.deliveryMode = 'mondial-relay';
-    state.intentId        = generateIntentId();
-    state.numeroCommande  = generateNumeroCommande();
-    state.libelleCommande = generateLibelleCommande();
-    sessionStorage.setItem('lo_intent',     state.intentId);
-    sessionStorage.setItem('lo_num_commande', state.numeroCommande);
-    sessionStorage.setItem('lo_libelle',    state.libelleCommande);
-
-    $id('orderForm')?.reset();
-    if ($id('customPriceField')) $id('customPriceField').hidden = true;
-    document.querySelectorAll('.field-err').forEach((el) => el.classList.remove('visible'));
-    document.querySelectorAll('.inp').forEach((el) => el.classList.remove('valid', 'invalid'));
-
-    /* Réinitialiser l'UI de livraison */
-    document.querySelectorAll('.delivery-mode-card').forEach((card) => {
-      const isDefault = card.dataset.mode === 'mondial-relay';
-      card.classList.toggle('active', isDefault);
-      card.setAttribute('aria-checked', String(isDefault));
-    });
-
-    /* Réafficher la note Mondial Relay */
-    if ($id('mrRelayNote')) $id('mrRelayNote').hidden = false;
-
-    goToStep(1);
-    render();
-  });
-}
-
-/* ─────────────────────────────────────────────────────────────
-   KEYBOARD SHORTCUTS
-───────────────────────────────────────────────────────────── */
-function initKeyboardNav() {
-  $id('reference')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      $id('step1Next')?.click();
-    }
-  });
-}
-
-function smoothStepFocus(step, focusId) {
-  const target = $id(`step${step}`);
-  target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  if (focusId) setTimeout(() => $id(focusId)?.focus({ preventScroll: true }), 260);
-}
-
-/* ─────────────────────────────────────────────────────────────
-   EVENTS — Navigation + Submit Formspree → Stripe
-───────────────────────────────────────────────────────────── */
-function initEvents() {
-  $id('reference')?.addEventListener('input', handleReference);
-  $id('prix_unitaire')?.addEventListener('input', handlePriceInput);
-  $id('qtyMinus')?.addEventListener('click', () => setQuantity(state.quantity - 1));
-  $id('qtyPlus')?.addEventListener('click',  () => setQuantity(state.quantity + 1));
-
-  ['prenom','nom','email','telephone','adresse1','adresse2','ville','code_postal','notes','pseudo'].forEach((id) => {
-    $id(id)?.addEventListener('input', updateProgress);
-  });
-
-  $id('step1Next')?.addEventListener('click', () => {
-    if (!validateStep(1)) return;
-    track('validation_step_produit', { ref: state.productRef, price: state.productPrice, qty: state.quantity });
-    renderStep1Summary();
-    goToStep(2);
-    smoothStepFocus(2, 'prenom');
-  });
-
-  $id('step2Next')?.addEventListener('click', () => {
-    if (!validateStep(2)) return;
-    track('validation_step_coordonnees');
-    renderStep2Summary();
-    goToStep(3);
-    smoothStepFocus(3, 'adresse1');
-  });
-
-  $id('step3Next')?.addEventListener('click', () => {
-    if (!validateStep(3)) return;
-    track('validation_step_adresse', { delivery_mode: state.deliveryMode });
-    goToStep(4);
-    smoothStepFocus(4, 'submitBtn');
-  });
-
-  $id('mbbCta')?.addEventListener('click', () => {
-    if (state.currentStep < 4) {
-      $id(`step${state.currentStep}Next`)?.click();
-    } else {
-      $id('submitBtn')?.click();
-    }
-  });
-
-  /* ── Submit : Formspree → redirection Stripe ──────────────────────────────
-     FLUX GARANTI :
-       1. Blocage immédiat du bouton → anti double-clic
-       2. Validation complète de tous les steps
-       3. Synchronisation de l'état dans le DOM (render)
-       4. Construction du FormData depuis le formulaire
-       5. Surcharge forcée de TOUS les champs critiques via data.set()
-          → garantit la cohérence avec l'état JS indépendamment du DOM
-
-          CHAMPS INJECTÉS AVANT ENVOI :
-          ┌──────────────────────┬─────────────────────────────────────────┐
-          │ reference_produit    │ référence saisie par le client          │
-          │ numero_commande      │ CMD-AAAA-MM-JJ-HHMMSS-XXXX (unique)    │
-          │ libelle_commande     │ "Commande du JJ/MM/AAAA à HH:MM:SS"    │
-          │ statut_commande      │ "Client en attente de paiement"         │
-          │ statut_logistique    │ "" (vide avant confirmation Stripe)     │
-          │ montant_produit      │ prix_unitaire × quantité = sous-total   │
-          │ prix_unitaire        │ prix unitaire du produit                │
-          │ montant_total        │ sous-total + livraison                  │
-          └──────────────────────┴─────────────────────────────────────────┘
-
-       6. Envoi fetch Formspree — attente réelle de la réponse
-       7. Si OK → redirection Stripe avec client_reference_id = numero_commande
-          Si KO → message d'erreur + bouton réactivé (jamais bloqué)
-     ────────────────────────────────────────────────────────────────────── */
-  $id('orderForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.isSubmitting) return;
-
-    /* Revalidation complète avant envoi */
-    if (!validateStep(1)) { goToStep(1); return; }
-    if (!validateStep(2)) { goToStep(2); return; }
-    if (!validateStep(3)) { goToStep(3); return; }
-
-    state.isSubmitting = true;
-    const btn = $id('submitBtn');
-    const txt = $id('submitBtnText');
-
-    btn?.classList.add('loading');
-    btn?.setAttribute('disabled', 'disabled');
-    if (txt) txt.textContent = 'Envoi en cours…';
-
-    document.querySelector('.submit-err')?.remove();
-
-    try {
-      /* ── 1. Synchroniser l'état dans le DOM avant de lire le FormData ── */
-      render();
-
-      const form = $id('orderForm');
-
-      /* ── 2. Endpoint : source de vérité = l'attribut action= du formulaire HTML ──
-              Fallback sur CONFIG.formspreeEndpoint si form.action est absent.
-              Cela évite toute désynchronisation entre CONFIG et le HTML. */
-      const endpoint = (form.action && !form.action.endsWith('#'))
-        ? form.action
-        : CONFIG.formspreeEndpoint;
-
-      /* ── 3. Construction du FormData depuis le formulaire ── */
-      const data = new FormData(form);
-
-      /* ── 4. Surcharge forcée de tous les champs critiques ──────────────────
-              Ces data.set() écrasent les valeurs DOM et garantissent que Formspree
-              reçoit des données cohérentes avec l'état JS, même si le DOM
-              n'était pas parfaitement synchronisé.
-
-              STATUTS COMMANDE :
-              - "Client en attente de paiement" : avant confirmation Stripe
-              - "Client payé"                   : après webhook Stripe (futur)
-              - statut_logistique vide           : non défini avant paiement
-         ─────────────────────────────────────────────────────────────────── */
-      /* ── Identifiants commande ──────────────────────────────────────────
-            reference_produit = ce que le client a saisi → préparer l'article
-            numero_commande   = ID unique administratif → suivre / compter
-            libelle_commande  = étiquette lisible → lecture dans Formspree
-         ─────────────────────────────────────────────────────────────────── */
-      data.set('reference_produit', ($id('reference')?.value || '').trim().toUpperCase() || state.productRef);
-      data.set('numero_commande',   state.numeroCommande);
-      data.set('libelle_commande',  state.libelleCommande);
-
-      /* ── Statuts (forcés — ne peuvent jamais être incorrects) ────────── */
-      data.set('statut_commande',   'Client en attente de paiement');
-      data.set('statut_logistique', ''); // vide avant confirmation Stripe
-
-      /* ── Champs produit ──────────────────────────────────────────────── */
-      data.set('prix_unitaire',     state.productPrice.toFixed(2));
-      data.set('quantite',          String(state.quantity));
-      // montant_produit = prix_unitaire × quantité (sous-total hors livraison)
-      data.set('montant_produit',   state.subtotal.toFixed(2));
-
-      /* ── Champs livraison ────────────────────────────────────────────── */
-      data.set('montant_livraison', state.deliveryPrice.toFixed(2));
-      data.set('montant_total',     state.total.toFixed(2));
-      data.set('mode_livraison',    state.deliveryMode);
-      data.set('transporteur',      state.deliveryLabel);
-
-      /* ── Champs paiement / tracking ──────────────────────────────────── */
-      data.set('mode_paiement',     'stripe');
-      data.set('intent_id',         state.intentId);
-
-      /* ── 5. Envoi Formspree ─────────────────────────────────────────────── */
-      const res = await fetch(endpoint, {
-        method:  'POST',
-        headers: { Accept: 'application/json' },
-        body:    data,
-      });
-
-      if (!res.ok) {
-        /* Tenter de lire le message d'erreur Formspree pour un diagnostic précis */
-        let errMsg = `HTTP ${res.status}`;
-        try {
-          const body = await res.json();
-          if (body?.errors?.length) errMsg = body.errors.map(e => e.message).join(', ');
-        } catch (_) {}
-        throw new Error(errMsg);
+      if (!result.has(ref) && result.size >= MAX_REFS) {
+        continue;
       }
 
-      track('formspree_ok', {
-        numero_commande: state.numeroCommande,
-        total:              state.total,
-        delivery_mode:      state.deliveryMode,
-      });
+      const remaining =
+        MAX_ITEMS -
+        [...result.values()].reduce((a, b) => a + b, 0);
 
-      /* ── 6. Redirection Stripe ──────────────────────────────────────────────
-              ⚙ STRIPE : pour brancher Stripe, remplacez CONFIG.stripeLink par
-                votre vrai Payment Link.
-                La référence commande est transmise via client_reference_id.
+      if (remaining <= 0) break;
 
-              Si CONFIG.stripeLink est encore un placeholder (contient 'TON_LIEN'),
-              le tunnel affiche une confirmation visuelle et ne redirige pas —
-              le site reste testable immédiatement avec Formspree.
-         ────────────────────────────────────────────────────────────────────── */
-      const STRIPE_CONFIGURED = Boolean(
-        CONFIG.stripeLink &&
-        CONFIG.stripeLink.startsWith('https://') &&
-        !CONFIG.stripeLink.includes('TON_LIEN') &&
-        !CONFIG.stripeLink.includes('test_abc123')
+      result.set(
+        ref,
+        Math.min(
+          MAX_PER_REF,
+          (result.get(ref) || 0) +
+          Math.min(item.qty, remaining)
+        )
       );
-
-      if (STRIPE_CONFIGURED) {
-        if (txt) txt.textContent = 'Ouverture de Stripe…';
-
-        /* Liaison Stripe ↔ Formspree via client_reference_id */
-        /* Liaison Stripe ↔ Formspree via client_reference_id = numero_commande */
-        const stripeUrlFinal = CONFIG.stripeLink +
-          (CONFIG.stripeLink.includes('?') ? '&' : '?') +
-          'client_reference_id=' + encodeURIComponent(state.numeroCommande);
-
-        track('redirect_stripe', {
-          numero_commande: state.numeroCommande,
-          total:              state.total,
-        });
-
-        window.location.href = stripeUrlFinal;
-
-      } else {
-        /* ── Stripe non encore configuré : confirmation visuelle propre ───────
-              Formspree a bien reçu les données.
-              Quand vous aurez votre lien Stripe, ajoutez-le dans CONFIG.stripeLink
-              et tout le reste fonctionne automatiquement.
-           ─────────────────────────────────────────────────────────────────── */
-        track('formspree_ok_stripe_pending', { numero_commande: state.numeroCommande });
-
-        if (txt) txt.textContent = '✓ Données reçues — ' + state.libelleCommande;
-        btn?.classList.remove('loading');
-        btn?.classList.add('confirmed');
-
-        /* Réactiver après 5s pour permettre un re-test */
-        setTimeout(() => {
-          state.isSubmitting = false;
-          btn?.removeAttribute('disabled');
-          btn?.classList.remove('confirmed');
-          if (txt) txt.textContent = 'Finaliser le paiement sur Stripe';
-        }, 5000);
-      }
-
-    } catch (err) {
-      track('erreur_submit', { error: err.message });
-
-      const error = document.createElement('div');
-      error.className = 'submit-err';
-      error.setAttribute('role', 'alert');
-      error.textContent = 'Une erreur est survenue. Vérifiez votre connexion et réessayez.';
-
-      btn?.insertAdjacentElement('beforebegin', error);
-      btn?.classList.remove('loading');
-      btn?.removeAttribute('disabled');
-      if (txt) txt.textContent = 'Finaliser le paiement sur Stripe';
-      state.isSubmitting = false;
     }
-  });
+  } catch {
+    // Certains navigateurs peuvent bloquer le stockage local.
+  }
 
-  /* Navigation clavier sur les étapes déjà validées */
-  document.querySelectorAll('.sn-item[data-step]').forEach((item) => {
-    item.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        const targetStep = parseInt(item.dataset.step, 10);
-        if (targetStep < state.currentStep) goToStep(targetStep);
-      }
-    });
-  });
+  return result;
 }
 
-/* ─────────────────────────────────────────────────────────────
-   RETOUR STRIPE — Gestion des URL ?success=1 / ?canceled=1
-───────────────────────────────────────────────────────────── */
-function handleStripeReturn() {
-  const params = new URLSearchParams(window.location.search);
-  const banner = $id('stripeReturnBanner');
-  if (!banner) return;
 
-  if (params.get('success') === '1') {
-    /* ── Retour Stripe succès ──────────────────────────────────────
-       Le paiement est confirmé côté Stripe.
-       Ce banner est une confirmation visuelle côté client.
+function cartItems() {
+  return [...state.cart.entries()]
+    .map(([ref, qty]) => ({ ref, qty }))
+    .sort((a, b) => a.ref.localeCompare(b.ref));
+}
 
-       IMPORTANT — Pour passer automatiquement le statut à "Client payé" :
-       Configurez un webhook Stripe qui, à la réception de l'événement
-       "checkout.session.completed", soumet une 2e entrée à Formspree avec :
-         reference_commande = [la référence VH-... stockée dans client_reference_id]
-         statut_commande    = "Client payé"
-         statut_logistique  = "À expédier"
-       → Vous pourrez ainsi distinguer immédiatement qui expédier dans Formspree.
-    ──────────────────────────────────────────────────────────────── */
-    const numConfirmee = sessionStorage.getItem('lo_num_commande') || '';
-    banner.hidden    = false;
-    banner.className = 'stripe-return-banner stripe-return-banner--success';
-    banner.innerHTML = `
-      <span class="srb-icon" aria-hidden="true">✓</span>
-      <span>
-        <strong>Paiement confirmé&nbsp;!</strong>
-        Votre commande est enregistrée.
-        ${numConfirmee ? `<br><small>Référence commande&nbsp;: <strong>${numConfirmee}</strong></small>` : ''}
-        Un email de confirmation vous sera envoyé sous peu.
-      </span>
-    `;
-    track('retour_stripe_succes', { numero_commande: numConfirmee });
-    window.history.replaceState({}, '', window.location.pathname);
 
-  } else if (params.get('canceled') === '1') {
-    banner.hidden    = false;
-    banner.className = 'stripe-return-banner stripe-return-banner--canceled';
-    banner.innerHTML = `
-      <span class="srb-icon" aria-hidden="true">←</span>
-      <span><strong>Paiement non finalisé.</strong> Votre article n'est pas réservé. Relancez le paiement ci-dessous.</span>
-    `;
-    track('retour_stripe_annulation');
-    window.history.replaceState({}, '', window.location.pathname);
-    setTimeout(() => goToStep(4), 80);
+function saveCart() {
+  try {
+    localStorage.setItem(
+      CART_KEY,
+      JSON.stringify(cartItems())
+    );
+  } catch {}
+}
+
+
+function readAttempt() {
+  try {
+    const stored = JSON.parse(
+      sessionStorage.getItem(ATTEMPT_KEY) || "null"
+    );
+
+    if (
+      validKey(stored?.key) &&
+      Number.isFinite(stored.created)
+    ) {
+      return stored;
+    }
+  } catch {}
+
+  return null;
+}
+
+
+function saveAttempt(attempt) {
+  state.attempt = attempt;
+
+  try {
+    if (attempt) {
+      // Uniquement un identifiant aléatoire et sa date.
+      sessionStorage.setItem(
+        ATTEMPT_KEY,
+        JSON.stringify(attempt)
+      );
+    } else {
+      sessionStorage.removeItem(ATTEMPT_KEY);
+    }
+  } catch {}
+}
+
+
+function clearAttempt() {
+  saveAttempt(null);
+  state.retryPayload = null;
+}
+
+
+function requestId() {
+  if (globalThis.crypto?.randomUUID) {
+    return crypto.randomUUID();
+  }
+
+  if (!globalThis.crypto?.getRandomValues) {
+    throw new Error(
+      "Votre navigateur ne permet pas de sécuriser la commande."
+    );
+  }
+
+  const bytes = crypto.getRandomValues(
+    new Uint8Array(16)
+  );
+
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+
+  const hex = [...bytes]
+    .map(value => value.toString(16).padStart(2, "0"))
+    .join("");
+
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20)
+  ].join("-");
+}
+
+
+/* ==========================================================
+   COMMUNICATION AVEC LE SERVEUR
+========================================================== */
+
+class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.status = status;
   }
 }
 
-/* ─────────────────────────────────────────────────────────────
-   INIT — Point d'entrée principal
-───────────────────────────────────────────────────────────── */
-function init() {
-  /* Intent ID : stable sur la session, nouveau à chaque reset */
-  state.intentId = sessionStorage.getItem('lo_intent') || generateIntentId();
-  sessionStorage.setItem('lo_intent', state.intentId);
 
-  /* Numéro de commande : généré une seule fois par session de commande
-     Format CMD-AAAA-MM-JJ-HHMMSS-XXXX — transmis à Formspree + Stripe */
-  state.numeroCommande  = sessionStorage.getItem('lo_num_commande')  || generateNumeroCommande();
-  state.libelleCommande = sessionStorage.getItem('lo_libelle')       || generateLibelleCommande();
-  sessionStorage.setItem('lo_num_commande', state.numeroCommande);
-  sessionStorage.setItem('lo_libelle',      state.libelleCommande);
+async function api(
+  action,
+  {
+    body,
+    params = {},
+    timeout = 15000
+  } = {}
+) {
+  const url = new URL(API, location.origin);
 
-  /* Injection des liens sociaux depuis CONFIG */
-  const socialMap = [
-    { cls: '.social-card--snap',    url: CONFIG.social.snapchat },
-    { cls: '.social-card--tiktok',  url: CONFIG.social.tiktok   },
-    { cls: '.social-card--whatnot', url: CONFIG.social.whatnot  },
-  ];
-  socialMap.forEach(({ cls, url }) => {
-    document.querySelector(cls)?.setAttribute('href', url);
-  });
+  url.searchParams.set("action", action);
 
-  /* Synchronisation du lien Stripe dans le sidebar */
-  syncStripeLink();
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, String(value));
+  }
 
-  /* Note Mondial Relay : affichée par défaut au chargement */
-  if ($id('mrRelayNote')) $id('mrRelayNote').hidden = false;
+  const controller = new AbortController();
 
-  /* Initialisations */
-  initRipple();
-  initInlineValidation();
-  initAutosave();
-  initDeliveryChoice();
-  initMobileSummarySheet();
-  initSocialProof();
-  initPurchasePopup();
-  initScrollReveal();
-  initReset();
-  initKeyboardNav();
-  initEvents();
+  const timer = setTimeout(
+    () => controller.abort(),
+    timeout
+  );
 
-  /* Restauration autosave */
-  if (($id('reference')?.value || '').trim()) handleReference();
+  try {
+    const response = await fetch(url, {
+      method: body === undefined ? "GET" : "POST",
 
-  render();
-  goToStep(1);
+      credentials: "same-origin",
+      cache: "no-store",
 
-  /* Retour Stripe (après init pour que le DOM soit prêt) */
-  handleStripeReturn();
+      headers: body === undefined
+        ? {
+            Accept: "application/json"
+          }
+        : {
+            Accept: "application/json",
+            "Content-Type": "application/json"
+          },
 
-  /* Analytics */
-  track('vue_hero');
+      body: body === undefined
+        ? undefined
+        : JSON.stringify(body),
+
+      signal: controller.signal
+    });
+
+    let data;
+
+    try {
+      data = await response.json();
+    } catch {
+      throw new ApiError(
+        "Service momentanément indisponible."
+      );
+    }
+
+    if (!response.ok) {
+      const message =
+        response.status < 500 &&
+        clean(data?.error, 200);
+
+      throw new ApiError(
+        message || "Service momentanément indisponible.",
+        response.status
+      );
+    }
+
+    return data;
+
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
+    throw new ApiError(
+      error.name === "AbortError"
+        ? "Le serveur met trop de temps à répondre."
+        : "Connexion interrompue. Vérifiez votre réseau."
+    );
+
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-document.addEventListener('DOMContentLoaded', init);
+
+/* ==========================================================
+   CONSTRUCTION SÉCURISÉE DE L'INTERFACE
+
+   Les contenus du serveur sont insérés avec textContent.
+   Aucun contenu externe n'est interprété comme du HTML.
+========================================================== */
+
+function el(tag, className = "", text = "") {
+  const node = document.createElement(tag);
+
+  if (className) {
+    node.className = className;
+  }
+
+  if (text !== "") {
+    node.textContent = text;
+  }
+
+  return node;
+}
+
+
+function clear(node) {
+  node.replaceChildren();
+}
+
+
+function button(
+  text,
+  className,
+  action,
+  disabled = false
+) {
+  const node = el("button", className, text);
+
+  node.type = "button";
+  node.disabled = disabled;
+
+  node.addEventListener("click", action);
+
+  return node;
+}
+
+
+function errorBox(id, message = "") {
+  const box = $(id);
+
+  box.textContent = message;
+  box.hidden = !message;
+}
+
+
+function toast(message) {
+  const box = $("toast");
+
+  box.textContent = message;
+  box.hidden = false;
+
+  clearTimeout(state.toastTimer);
+
+  state.toastTimer = setTimeout(() => {
+    box.hidden = true;
+  }, 2800);
+}
+
+
+function safeHttps(value) {
+  try {
+    const url = new URL(value);
+
+    return (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password
+    ) ? url.href : "";
+
+  } catch {
+    return "";
+  }
+}
+
+
+function stripeUrl(value) {
+  try {
+    const url = new URL(value);
+
+    return (
+      url.protocol === "https:" &&
+      url.hostname === "checkout.stripe.com" &&
+      !url.port &&
+      !url.username &&
+      !url.password
+    ) ? url.href : "";
+
+  } catch {
+    return "";
+  }
+}
+
+
+/* ==========================================================
+   VALIDATION DU CATALOGUE
+========================================================== */
+
+function normalizeCatalog(data) {
+  if (
+    !Array.isArray(data?.products) ||
+    !Array.isArray(data?.shipping)
+  ) {
+    throw new ApiError(
+      "Le catalogue n'est pas encore disponible."
+    );
+  }
+
+  const products = new Map();
+
+  for (const p of data.products) {
+    const ref = refCode(p?.ref);
+
+    if (
+      !validRef(ref) ||
+      !Number.isSafeInteger(p.price) ||
+      p.price < 1 ||
+      p.price > 10000000 ||
+      !Number.isInteger(p.stock) ||
+      p.stock < 0 ||
+      p.active === false
+    ) continue;
+
+    products.set(ref, {
+      ref,
+      name: clean(p.name, 100) || "Référence " + ref,
+      variant: clean(p.variant, 120),
+      price: p.price,
+      stock: p.stock,
+      image: safeHttps(p.image)
+    });
+  }
+
+  const shipping = data.shipping
+
+    .filter(m =>
+      ["mondial", "chrono"].includes(m?.id) &&
+      Number.isSafeInteger(m.price) &&
+      m.price >= 0 &&
+      m.price <= 50000
+    )
+
+    .map(m => ({
+      id: m.id,
+      name: clean(m.name, 100),
+      detail: clean(m.detail, 150),
+      price: m.price,
+      relay: m.relay === true
+    }));
+
+  const legal = {
+    name: clean(data.legal?.name),
+    url: safeHttps(data.legal?.url),
+    contact: clean(data.legal?.contact, 180)
+  };
+
+  return {
+    products,
+    shipping,
+    legal,
+
+    demo: data.demo === true,
+
+    checkoutReady:
+      data.checkoutReady === true &&
+      data.demo !== true &&
+      Boolean(legal.name && legal.url && legal.contact) &&
+      shipping.length > 0,
+
+    live: {
+      active:
+        typeof data.live?.active === "boolean"
+          ? data.live.active
+          : null,
+
+      title: clean(data.live?.title, 80),
+      featured: refCode(data.live?.featured)
+    }
+  };
+}
+
+
+/* ==========================================================
+   GESTION DU LIVE
+========================================================== */
+
+function renderLive() {
+  const live = $("live");
+
+  live.classList.toggle(
+    "is-live",
+    state.connected && state.live.active === true
+  );
+
+  clear(live);
+
+  const dot = el("i");
+
+  dot.setAttribute("aria-hidden", "true");
+
+  live.append(
+    dot,
+    el(
+      "span",
+      "",
+      !state.connected
+        ? "Indisponible"
+        : state.live.active === true
+          ? "En direct"
+          : state.live.active === false
+            ? "Hors live"
+            : "Statut indisponible"
+    )
+  );
+
+  $("sessionTitle").textContent = state.live.title;
+
+  $("sessionTitle").hidden =
+    !state.connected ||
+    !state.live.active ||
+    !state.live.title;
+
+  const featured = state.products.get(
+    state.live.featured
+  );
+
+  $("featuredPanel").hidden = !(
+    state.connected &&
+    state.live.active === true &&
+    featured
+  );
+
+  clear($("featured"));
+
+  if (!$("featuredPanel").hidden) {
+    $("featured").append(
+
+      productCard(featured),
+
+      button(
+        "Sélectionner la réf. " + featured.ref,
+        "secondary wide",
+
+        () => {
+          $("ref").value = featured.ref;
+
+          lookup(true);
+
+          $("lookup").scrollIntoView({
+            block: "center",
+            behavior: "smooth"
+          });
+        },
+
+        featured.stock < 1
+      )
+    );
+  }
+}
+
+
+function renderLegal() {
+  for (const id of ["legalLink", "footerLegal"]) {
+    if (state.legal.url) {
+      $(id).href = state.legal.url;
+    } else {
+      $(id).removeAttribute("href");
+    }
+  }
+
+  $("footerLegal").hidden = !state.legal.url;
+
+  $("legalContact").textContent =
+    state.legal.contact || "";
+
+  $("legalContact").hidden =
+    !state.legal.contact;
+}
+
+
+/* ==========================================================
+   ACTUALISATION AUTOMATIQUE DU CATALOGUE
+========================================================== */
+
+async function refreshCatalog() {
+  if (
+    state.catalogLoading ||
+    state.submitting
+  ) return;
+
+  state.catalogLoading = true;
+
+  try {
+    const next = normalizeCatalog(
+      await api("catalog")
+    );
+
+    const signature = JSON.stringify([
+      [...next.products.values()],
+      next.shipping,
+      next.live,
+      next.legal,
+      next.checkoutReady,
+      next.demo
+    ]);
+
+    const changed =
+      !state.connected ||
+      signature !== state.catalogSignature;
+
+    Object.assign(state, next, {
+      connected: true,
+      catalogSignature: signature
+    });
+
+    $("demoBanner").hidden = !state.demo;
+
+    errorBox(
+      "globalError",
+
+      state.demo
+        ? "Catalogue de démonstration. Les paiements réels sont désactivés."
+        : !state.checkoutReady
+          ? "Les commandes ne sont pas encore ouvertes."
+          : ""
+    );
+
+    if (changed) {
+      renderLive();
+      renderLegal();
+      lookup(false);
+      renderCart();
+
+      if (state.screen === "checkout") {
+        renderShipping();
+      }
+    }
+
+  } catch (error) {
+    state.connected = false;
+    state.checkoutReady = false;
+
+    renderLive();
+
+    errorBox("globalError", error.message);
+
+    lookup(false);
+    renderCart();
+
+  } finally {
+    state.catalogLoading = false;
+  }
+}
+
+
+/* ==========================================================
+   FICHES PRODUITS
+========================================================== */
+
+function productTile(product) {
+  const tile = el(
+    "div",
+    "product-tile",
+    product.ref
+  );
+
+  if (product.image) {
+    const image = el("img");
+
+    image.src = product.image;
+    image.alt = product.name;
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.referrerPolicy = "no-referrer";
+
+    image.addEventListener(
+      "error",
+      () => image.remove(),
+      { once: true }
+    );
+
+    tile.append(image);
+  }
+
+  return tile;
+}
+
+
+function productCard(product) {
+  const card = el("div", "product-card");
+  const description = el("div", "product-text");
+
+  description.append(
+    el(
+      "div",
+      "product-ref",
+      "Réf. " + product.ref
+    ),
+
+    el(
+      "div",
+      "product-name",
+      product.name
+    )
+  );
+
+  if (product.variant) {
+    description.append(
+      el("div", "variant", product.variant)
+    );
+  }
+
+  description.append(
+    el(
+      "div",
+      "product-price",
+      euro(product.price)
+    )
+  );
+
+  card.append(
+    productTile(product),
+    description
+  );
+
+  return card;
+}
+
+
+/* ==========================================================
+   GESTION DES QUANTITÉS
+========================================================== */
+
+function itemCount() {
+  return [...state.cart.values()]
+    .reduce((sum, qty) => sum + qty, 0);
+}
+
+
+function remaining(product) {
+  const current =
+    state.cart.get(product.ref) || 0;
+
+  return Math.max(
+    0,
+
+    Math.min(
+      product.stock - current,
+      MAX_PER_REF - current,
+      MAX_ITEMS - itemCount()
+    )
+  );
+}
+
+
+function quantityControl(
+  qty,
+  decrease,
+  increase,
+  minDisabled,
+  maxDisabled
+) {
+  const node = el("div", "quantity");
+
+  const minus = button(
+    "−",
+    "",
+    decrease,
+    minDisabled
+  );
+
+  const plus = button(
+    "+",
+    "",
+    increase,
+    maxDisabled
+  );
+
+  minus.setAttribute(
+    "aria-label",
+    "Diminuer la quantité"
+  );
+
+  plus.setAttribute(
+    "aria-label",
+    "Augmenter la quantité"
+  );
+
+  node.append(
+    minus,
+    el("b", "", String(qty)),
+    plus
+  );
+
+  return node;
+}
+
+
+/* ==========================================================
+   RECHERCHE INSTANTANÉE PAR RÉFÉRENCE
+========================================================== */
+
+function lookup(explicit = false) {
+  const ref = refCode($("ref").value);
+
+  if (state.selected !== ref) {
+    state.selected = ref;
+    state.qty = 1;
+  }
+
+  const result = $("product");
+  const msg = $("lookupMsg");
+
+  clear(result);
+
+  result.hidden = true;
+
+  if (!ref) {
+    msg.textContent = "";
+    return;
+  }
+
+  if (!validRef(ref)) {
+    msg.textContent = "Référence invalide.";
+    return;
+  }
+
+  if (!state.connected) {
+    msg.textContent =
+      "Catalogue indisponible. Réessayez dans quelques instants.";
+
+    return;
+  }
+
+  const product = state.products.get(ref);
+
+  if (!product) {
+    msg.textContent = explicit
+      ? "Référence introuvable. Vérifiez le numéro annoncé."
+      : "";
+
+    return;
+  }
+
+  const available = remaining(product);
+
+  state.qty = Math.max(
+    1,
+    Math.min(state.qty, available)
+  );
+
+  msg.textContent = product.stock
+    ? "Disponible · " + product.stock + " en stock"
+    : "Cet article est épuisé.";
+
+  result.hidden = false;
+
+  result.append(productCard(product));
+
+  const actions = el("div", "actions");
+
+  actions.append(
+
+    quantityControl(
+      state.qty,
+
+      () => {
+        state.qty--;
+        lookup(true);
+      },
+
+      () => {
+        state.qty++;
+        lookup(true);
+      },
+
+      state.qty <= 1,
+      state.qty >= available
+    ),
+
+    button(
+      available > 0
+        ? "Ajouter au panier +"
+        : "Indisponible",
+
+      "primary",
+
+      () => addProduct(product.ref),
+
+      available < 1 || Boolean(state.attempt)
+    )
+
+  );
+
+  result.append(actions);
+}
+
+
+/* ==========================================================
+   AJOUT AU PANIER
+========================================================== */
+
+function addProduct(ref) {
+  const product = state.products.get(ref);
+
+  if (
+    !state.connected ||
+    !product ||
+    state.attempt
+  ) return;
+
+  if (
+    !state.cart.has(ref) &&
+    state.cart.size >= MAX_REFS
+  ) {
+    return toast(
+      "Votre panier contient déjà 25 références."
+    );
+  }
+
+  const qty = Math.min(
+    state.qty,
+    remaining(product)
+  );
+
+  if (qty < 1) {
+    return toast("Quantité indisponible.");
+  }
+
+  state.cart.set(
+    ref,
+    (state.cart.get(ref) || 0) + qty
+  );
+
+  saveCart();
+  renderCart();
+
+  $("ref").value = "";
+  state.selected = "";
+  state.qty = 1;
+
+  $("product").hidden = true;
+
+  $("lookupMsg").textContent =
+    "Article ajouté. Ajoutez une autre référence si vous le souhaitez.";
+
+  toast("Réf. " + ref + " ajoutée au panier.");
+}
+
+
+/* ==========================================================
+   CALCUL DU PANIER
+
+   Les prix affichés viennent exclusivement du catalogue.
+   Le serveur recalculera les montants avant tout paiement.
+========================================================== */
+
+function cartInfo() {
+  let subtotal = 0;
+  let known = true;
+
+  let valid =
+    state.connected &&
+    state.cart.size > 0;
+
+  for (const [ref, qty] of state.cart) {
+    const product = state.products.get(ref);
+
+    if (!product) {
+      known = false;
+      valid = false;
+      continue;
+    }
+
+    subtotal += product.price * qty;
+
+    if (qty > product.stock) {
+      valid = false;
+    }
+  }
+
+  return {
+    subtotal,
+    known,
+    valid,
+    count: itemCount()
+  };
+}
+
+
+function updateQuantity(ref, delta) {
+  if (state.attempt) {
+    return toast(
+      "Vérifiez votre commande en cours avant de modifier le panier."
+    );
+  }
+
+  const current =
+    state.cart.get(ref) || 0;
+
+  const product =
+    state.products.get(ref);
+
+  if (
+    delta > 0 &&
+    (
+      !state.connected ||
+      !product ||
+      remaining(product) < 1
+    )
+  ) return;
+
+  const next = current + delta;
+
+  if (next <= 0) {
+    state.cart.delete(ref);
+  } else {
+    state.cart.set(ref, next);
+  }
+
+  saveCart();
+  renderCart();
+
+  if (state.selected === ref) {
+    lookup(false);
+  }
+}
+
+
+/* ==========================================================
+   AFFICHAGE DU PANIER DYNAMIQUE
+========================================================== */
+
+function renderCart() {
+  const info = cartInfo();
+
+  const items = $("items");
+  const checkoutItems = $("checkoutItems");
+
+  clear(items);
+  clear(checkoutItems);
+
+  $("count").textContent =
+    String(info.count);
+
+  $("basketCount").textContent =
+    info.count ? "(" + info.count + ")" : "";
+
+  $("mobileCount").textContent =
+    info.count +
+    (info.count === 1 ? " article" : " articles");
+
+  const amount = info.known
+    ? euro(info.subtotal)
+    : "—";
+
+  $("subtotal").textContent = amount;
+  $("checkSubtotal").textContent = amount;
+  $("mobileTotal").textContent = amount;
+
+  if (!info.count) {
+    items.append(
+      el("div", "empty", "Votre panier est vide.")
+    );
+  }
+
+  for (const [ref, qty] of state.cart) {
+    const p = state.products.get(ref);
+
+    const product = p || {
+      ref,
+      name: "Référence indisponible",
+      variant: "",
+      image: ""
+    };
+
+    const row = el("div", "cart-row");
+    const text = el("div", "product-text");
+
+    text.append(
+
+      el(
+        "div",
+        "product-ref",
+        "Réf. " + ref
+      ),
+
+      el(
+        "div",
+        "product-name",
+        product.name
+      )
+    );
+
+    if (p?.variant) {
+      text.append(
+        el("div", "variant", p.variant)
+      );
+    }
+
+    if (!p || qty > p.stock) {
+      text.append(
+        el(
+          "p",
+          "hint",
+          p
+            ? "Stock disponible : " + p.stock
+            : "Article indisponible"
+        )
+      );
+    }
+
+    text.append(
+
+      button(
+        "Retirer",
+        "remove",
+        () => updateQuantity(ref, -qty),
+        Boolean(state.attempt)
+      )
+    );
+
+    const right = el("div", "cart-right");
+
+    right.append(
+
+      el(
+        "strong",
+        "",
+        p ? euro(p.price * qty) : "—"
+      ),
+
+      quantityControl(
+
+        qty,
+
+        () => updateQuantity(ref, -1),
+        () => updateQuantity(ref, 1),
+
+        Boolean(state.attempt),
+
+        !state.connected ||
+        !p ||
+        remaining(p) < 1 ||
+        Boolean(state.attempt)
+      )
+    );
+
+    row.append(
+      productTile(product),
+      text,
+      right
+    );
+
+    items.append(row);
+
+    const summaryRow = el("div", "cart-row");
+    const summaryText = el("div", "product-text");
+
+    summaryText.append(
+
+      el(
+        "div",
+        "product-name",
+        product.name
+      ),
+
+      el(
+        "div",
+        "variant",
+        "Réf. " + ref + " · × " + qty
+      )
+    );
+
+    summaryRow.append(
+      summaryText,
+
+      el(
+        "b",
+        "",
+        p ? euro(p.price * qty) : "—"
+      )
+    );
+
+    checkoutItems.append(summaryRow);
+  }
+
+  if (
+    info.count &&
+    !info.valid &&
+    state.connected
+  ) {
+    items.append(
+      el(
+        "p",
+        "error",
+        "Ajustez les articles indisponibles avant de commander."
+      )
+    );
+  }
+
+  updateControls();
+}
+
+
+/* ==========================================================
+   ACTUALISATION DES TOTAUX ET DES BOUTONS
+========================================================== */
+
+function currentShipping() {
+  return state.shipping.find(
+    m => m.id === state.shippingId
+  );
+}
+
+
+function canCheckout() {
+  return (
+    state.connected &&
+    state.checkoutReady &&
+    !state.demo &&
+    cartInfo().valid &&
+    !state.submitting
+  );
+}
+
+
+function updateControls() {
+  const info = cartInfo();
+  const method = currentShipping();
+
+  const total = info.known && method
+    ? info.subtotal + method.price
+    : null;
+
+  $("checkoutBtn").disabled =
+    !state.attempt && !canCheckout();
+
+  $("mobileCheckout").disabled =
+    !state.attempt && !canCheckout();
+
+  $("mobileCart").hidden =
+    !info.count || state.screen !== "shop";
+
+  $("shippingFee").textContent =
+    method ? euro(method.price) : "—";
+
+  $("grandTotal").textContent =
+    total === null ? "—" : euro(total);
+
+  const pointValid =
+    !method?.relay ||
+    (
+      state.pointId &&
+      state.pointAddress === addressSignature()
+    );
+
+  $("payBtn").disabled =
+    !canCheckout() ||
+    !method ||
+    !pointValid ||
+    !$("accepted").checked ||
+    (Boolean(state.attempt) && !state.retryPayload);
+
+  $("payBtn").textContent =
+    state.submitting
+      ? "Préparation du paiement…"
+      : total === null
+        ? "Payer avec Stripe"
+        : "Payer " + euro(total) + " avec Stripe →";
+}
+
+
+/* ==========================================================
+   NAVIGATION ENTRE LES DEUX ÉTAPES
+========================================================== */
+
+function show(screen) {
+  state.screen = screen;
+
+  for (const id of [
+    "shop",
+    "checkout",
+    "confirmation"
+  ]) {
+    $(id).hidden = id !== screen;
+  }
+
+  if (screen !== "confirmation") {
+    clearTimeout(state.orderTimer);
+    state.orderRequest++;
+  }
+
+  updateControls();
+
+  window.scrollTo(0, 0);
+}
+
+
+function openCheckout() {
+  if (state.attempt) {
+    return showOrder(state.attempt.key);
+  }
+
+  if (!canCheckout()) return;
+
+  show("checkout");
+  renderShipping();
+
+  errorBox("checkError");
+}
+
+
+function goShop() {
+  if (state.attempt) {
+    return showOrder(state.attempt.key);
+  }
+
+  show("shop");
+
+  refreshCatalog();
+}
+
+
+/* ==========================================================
+   GESTION DES TRANSPORTEURS
+========================================================== */
+
+function addressSignature() {
+  const form = $("checkoutForm").elements;
+
+  return (
+    clean(form.postal.value, 5) +
+    "|" +
+    clean(form.city.value, 80).toLowerCase()
+  );
+}
+
+
+function resetPoints(message = "") {
+  state.pointRequest++;
+
+  state.pointId = "";
+  state.pointAddress = "";
+  state.points = [];
+
+  $("points").textContent = message;
+
+  $("findPoints").disabled = false;
+}
+
+
+function renderShipping() {
+  const container = $("shipping");
+
+  clear(container);
+
+  if (!currentShipping()) {
+    state.shippingId =
+      state.shipping.length === 1
+        ? state.shipping[0].id
+        : "";
+
+    resetPoints();
+  }
+
+  if (!state.shipping.length) {
+    container.append(
+      el(
+        "p",
+        "error",
+        "Aucun mode de livraison disponible."
+      )
+    );
+  }
+
+  for (const method of state.shipping) {
+    const label = el("label", "shipping-choice");
+    const input = el("input");
+
+    input.type = "radio";
+    input.name = "shipping";
+    input.value = method.id;
+    input.checked = state.shippingId === method.id;
+    input.required = true;
+
+    const text = el("span", "product-text");
+
+    text.append(
+      el("b", "", method.name)
+    );
+
+    if (method.detail) {
+      text.append(
+        el("small", "", method.detail)
+      );
+    }
+
+    label.append(
+      input,
+      text,
+      el("strong", "", euro(method.price))
+    );
+
+    container.append(label);
+  }
+
+  $("relay").hidden =
+    !currentShipping()?.relay;
+
+  updateControls();
+}
+
+
+/* ==========================================================
+   RECHERCHE DES POINTS RELAIS
+========================================================== */
+
+async function findPoints() {
+  if (
+    !state.connected ||
+    !currentShipping()?.relay
+  ) return;
+
+  const fields = $("checkoutForm").elements;
+
+  const postal = clean(
+    fields.postal.value,
+    5
+  );
+
+  const city = clean(
+    fields.city.value,
+    80
+  );
+
+  if (
+    !/^\d{5}$/.test(postal) ||
+    /^(97|98)/.test(postal) ||
+    !city
+  ) {
+    $("points").textContent =
+      "Renseignez un code postal et une ville de France métropolitaine.";
+
+    return;
+  }
+
+  resetPoints();
+
+  const request = ++state.pointRequest;
+  const signature = addressSignature();
+
+  $("findPoints").disabled = true;
+
+  $("points").textContent =
+    "Recherche des points relais…";
+
+  updateControls();
+
+  try {
+    const data = await api("points", {
+      params: {
+        postal,
+        city
+      }
+    });
+
+    if (
+      request !== state.pointRequest ||
+      signature !== addressSignature() ||
+      !currentShipping()?.relay
+    ) return;
+
+    state.points = Array.isArray(data.points)
+
+      ? data.points
+
+        .map(p => ({
+          id: clean(p.id, 60),
+          name: clean(p.name, 100),
+          address: clean(p.address, 160),
+          postal: clean(p.postal, 5),
+          city: clean(p.city, 80)
+        }))
+
+        .filter(p =>
+          p.id &&
+          p.name &&
+          p.address
+        )
+
+      : [];
+
+    clear($("points"));
+
+    if (!state.points.length) {
+      $("points").textContent =
+        "Aucun point relais disponible.";
+
+      return;
+    }
+
+    state.pointAddress = signature;
+
+    for (const p of state.points) {
+      const label = el("label", "point-choice");
+      const input = el("input");
+
+      input.type = "radio";
+      input.name = "point";
+      input.value = p.id;
+
+      const text = el("span", "product-text");
+
+      text.append(
+
+        el(
+          "b",
+          "",
+          p.name
+        ),
+
+        el(
+          "small",
+          "",
+          p.address +
+          " · " +
+          p.postal +
+          " " +
+          p.city
+        )
+      );
+
+      label.append(input, text);
+
+      $("points").append(label);
+    }
+
+  } catch (error) {
+    if (request === state.pointRequest) {
+      $("points").textContent = error.message;
+    }
+
+  } finally {
+    if (request === state.pointRequest) {
+      $("findPoints").disabled = false;
+      updateControls();
+    }
+  }
+}
+
+
+/* ==========================================================
+   VALIDATION DES COORDONNÉES CLIENT
+========================================================== */
+
+function checkoutPayload() {
+  const form = $("checkoutForm");
+  const fields = new FormData(form);
+
+  const customer = {
+    first: clean(fields.get("first"), 70),
+    last: clean(fields.get("last"), 70),
+    email: clean(fields.get("email"), 254),
+    phone: clean(fields.get("phone"), 30),
+    address: clean(fields.get("address"), 160),
+    extra: clean(fields.get("extra"), 100),
+    postal: clean(fields.get("postal"), 5),
+    city: clean(fields.get("city"), 80)
+  };
+
+  if (
+    !customer.first ||
+    !customer.last ||
+    !customer.address ||
+    !customer.city ||
+
+    !/^\S+@\S+\.\S+$/.test(customer.email) ||
+
+    !/^[+0-9 .()-]{7,30}$/.test(customer.phone) ||
+
+    !/^\d{5}$/.test(customer.postal) ||
+
+    /^(97|98)/.test(customer.postal)
+  ) {
+    throw new Error(
+      "Vérifiez vos coordonnées et votre adresse de livraison."
+    );
+  }
+
+  const method = currentShipping();
+
+  if (
+    !method ||
+
+    (
+      method.relay &&
+      (
+        !state.pointId ||
+        state.pointAddress !== addressSignature()
+      )
+    )
+  ) {
+    throw new Error(
+      "Sélectionnez un mode de livraison et votre point relais si nécessaire."
+    );
+  }
+
+  if (
+    !$("accepted").checked ||
+    !state.legal.url
+  ) {
+    throw new Error(
+      "Veuillez accepter les conditions générales de vente."
+    );
+  }
+
+  const info = cartInfo();
+
+  if (
+    !info.valid ||
+    !state.checkoutReady ||
+    state.demo
+  ) {
+    throw new Error(
+      "La commande n'est pas disponible actuellement."
+    );
+  }
+
+  return {
+    items: cartItems(),
+    customer,
+
+    shipping: method.id,
+
+    point: method.relay
+      ? state.pointId
+      : null,
+
+    accepted: true,
+
+    expectedTotal:
+      info.subtotal + method.price
+  };
+}
+
+
+/* ==========================================================
+   CRÉATION DE LA SESSION DE PAIEMENT
+
+   Un identifiant unique est réutilisé après une erreur
+   pour éviter la création de plusieurs commandes.
+========================================================== */
+
+async function submitCheckout(event) {
+  event.preventDefault();
+
+  if (
+    state.submitting ||
+    !$("checkoutForm").reportValidity()
+  ) return;
+
+  errorBox("checkError");
+
+  try {
+    const payload = checkoutPayload();
+
+    if (state.attempt) {
+
+      if (
+        !state.retryPayload ||
+
+        JSON.stringify(payload) !==
+        JSON.stringify(state.retryPayload)
+      ) {
+        return showOrder(
+          state.attempt.key
+        );
+      }
+
+    } else {
+
+      saveAttempt({
+        key: requestId(),
+        created: Date.now()
+      });
+
+      // Les coordonnées restent uniquement en mémoire.
+      state.retryPayload = payload;
+    }
+
+    await sendCheckout(
+      state.retryPayload,
+      state.attempt.key
+    );
+
+  } catch (error) {
+    errorBox("checkError", error.message);
+  }
+}
+
+
+/* ==========================================================
+   REDIRECTION VERS STRIPE CHECKOUT
+========================================================== */
+
+async function sendCheckout(payload, key) {
+  if (state.submitting) return;
+
+  let refreshAfterFailure = false;
+
+  state.submitting = true;
+
+  updateControls();
+
+  errorBox("checkError");
+
+  try {
+    const response = await api("checkout", {
+      body: {
+        ...payload,
+        request: key
+      },
+
+      timeout: 30000
+    });
+
+    const destination = stripeUrl(
+      response.url
+    );
+
+    if (destination) {
+      location.assign(destination);
+      return;
+    }
+
+    // Le serveur peut renvoyer vers une commande existante.
+    const url = new URL(
+      response.url,
+      location.origin
+    );
+
+    if (
+      url.origin === location.origin &&
+      url.pathname === "/" &&
+      url.searchParams.get("order") === key
+    ) {
+      await showOrder(key);
+      return;
+    }
+
+    throw new ApiError(
+      "Lien de paiement indisponible ou non autorisé."
+    );
+
+  } catch (error) {
+
+    // En cas d'incertitude, vérifier la même commande
+    // avant toute nouvelle tentative de paiement.
+
+    try {
+      const data = await api("order", {
+        params: { key }
+      });
+
+      if (data?.order) {
+        await showOrder(key);
+        return;
+      }
+
+    } catch (verificationError) {
+
+      if (
+        verificationError.status === 404 &&
+        error.status >= 400 &&
+        error.status < 500
+      ) {
+        clearAttempt();
+      }
+
+    }
+
+    if (state.screen === "confirmation") {
+
+      if (state.attempt) {
+        await showOrder(key);
+
+      } else {
+        history.replaceState(null, "", "/");
+        show("shop");
+        errorBox("globalError", error.message);
+      }
+
+    } else {
+
+      errorBox(
+
+        "checkError",
+
+        state.attempt
+          ? "La commande doit être vérifiée. Réessayez sans modifier votre panier ni vos coordonnées."
+          : error.message
+      );
+
+      if (state.attempt) {
+        $("checkError").append(
+
+          button(
+            "Vérifier ma commande",
+            "secondary wide",
+            () => showOrder(key)
+          )
+
+        );
+      }
+    }
+
+    refreshAfterFailure = !state.attempt;
+
+  } finally {
+
+    state.submitting = false;
+
+    updateControls();
+
+    if (refreshAfterFailure) {
+      await refreshCatalog();
+    }
+  }
+}
+
+
+/* ==========================================================
+   CONFIRMATION DU PAIEMENT
+
+   Seul le statut renvoyé par le véritable serveur
+   permet d'afficher une confirmation de commande.
+========================================================== */
+
+function renderOrder(data, key) {
+  const order = data.order;
+  const panel = $("confirmation");
+
+  clear(panel);
+
+  const demo = data.demo === true;
+
+  const paid =
+    !demo &&
+    order.status === "paid";
+
+  const failed = [
+    "expired",
+    "failed",
+    "cancelled",
+    "canceled",
+    "refused"
+  ].includes(order.status);
+
+  panel.append(
+    el(
+      "div",
+      "eyebrow",
+      clean(order.id, 80)
+    )
+  );
+
+  if (demo) {
+
+    panel.append(
+
+      el(
+        "h2",
+        "",
+        "Commande de démonstration"
+      ),
+
+      el(
+        "p",
+        "hint",
+        "Aucun paiement réel n'a été effectué."
+      )
+    );
+
+  } else if (paid) {
+
+    panel.append(
+
+      el(
+        "h2",
+        "",
+        "Merci pour votre commande !"
+      ),
+
+      el(
+        "p",
+        "hint",
+        "Votre paiement est confirmé. Nous préparons votre colis."
+      )
+    );
+
+  } else if (failed) {
+
+    panel.append(
+
+      el(
+        "h2",
+        "",
+        "Paiement non finalisé"
+      ),
+
+      el(
+        "p",
+        "hint",
+        "Votre commande n'a pas été confirmée comme payée."
+      )
+    );
+
+  } else {
+
+    panel.append(
+
+      el(
+        "h2",
+        "",
+        "Paiement en attente"
+      ),
+
+      el(
+        "p",
+        "hint",
+        "Nous attendons la confirmation de Stripe. Ne payez pas une seconde fois."
+      )
+    );
+  }
+
+  for (const line of Array.isArray(order.lines)
+    ? order.lines
+    : []) {
+
+    if (
+      !Number.isSafeInteger(line.price) ||
+      !Number.isInteger(line.qty) ||
+      line.qty < 1
+    ) continue;
+
+    const row = el("div", "cart-row");
+    const text = el("div", "product-text");
+
+    text.append(
+
+      el(
+        "div",
+        "product-name",
+        clean(line.name, 100)
+      ),
+
+      el(
+        "div",
+        "variant",
+        "Réf. " +
+        clean(line.ref, 24) +
+        " · × " +
+        line.qty
+      )
+    );
+
+    row.append(
+      text,
+      el(
+        "b",
+        "",
+        euro(line.price * line.qty)
+      )
+    );
+
+    panel.append(row);
+  }
+
+
+  /* Récapitulatif final */
+
+  if (Number.isSafeInteger(order.total)) {
+    const total = el("div", "summary");
+
+    if (Number.isSafeInteger(order.deliveryPrice)) {
+
+      const delivery = el("div", "summary-line");
+
+      delivery.append(
+
+        el("span", "", "Livraison"),
+
+        el(
+          "strong",
+          "",
+          euro(order.deliveryPrice)
+        )
+      );
+
+      total.append(delivery);
+    }
+
+    const line = el(
+      "div",
+      "summary-line total"
+    );
+
+    line.append(
+      el("span", "", "Total TTC"),
+      el("strong", "", euro(order.total))
+    );
+
+    total.append(line);
+
+    panel.append(total);
+  }
+
+
+  /* Suivi du colis */
+
+  if (paid && clean(order.tracking)) {
+    panel.append(
+
+      el(
+        "p",
+        "hint",
+        "Numéro de suivi : " + clean(order.tracking)
+      )
+    );
+  }
+
+
+  /* Gestion des commandes finalisées */
+
+  if (paid || failed || demo) {
+
+    if (state.attempt?.key === key) {
+
+      // Retirer une seule fois les articles effectivement payés.
+
+      if (paid) {
+
+        for (const line of Array.isArray(order.lines)
+          ? order.lines
+          : []) {
+
+          const ref = refCode(line.ref);
+
+          if (
+            !Number.isInteger(line.qty) ||
+            line.qty < 1
+          ) continue;
+
+          const qty =
+            (state.cart.get(ref) || 0) -
+            line.qty;
+
+          if (qty > 0) {
+            state.cart.set(ref, qty);
+          } else {
+            state.cart.delete(ref);
+          }
+        }
+
+        saveCart();
+      }
+
+      clearAttempt();
+      renderCart();
+    }
+
+    panel.append(
+
+      button(
+        "Retour à la boutique",
+        "secondary wide",
+
+        () => {
+          history.replaceState(null, "", "/");
+          goShop();
+        }
+      )
+    );
+
+    return;
+  }
+
+
+  /* Commande en attente de confirmation */
+
+  if (!state.attempt) {
+    saveAttempt({
+      key,
+      created: Date.now()
+    });
+  }
+
+  const resume = stripeUrl(data.resume);
+
+  if (resume) {
+
+    panel.append(
+
+      button(
+        "Reprendre mon paiement",
+        "primary wide",
+        () => location.assign(resume)
+      )
+
+    );
+
+  } else if (
+    state.attempt?.key === key &&
+    state.retryPayload
+  ) {
+
+    panel.append(
+
+      button(
+        "Reprendre l'ouverture du paiement",
+        "primary wide",
+
+        () => sendCheckout(
+          state.retryPayload,
+          key
+        )
+      )
+
+    );
+  }
+
+  panel.append(
+
+    button(
+      "Actualiser le statut",
+      "secondary wide",
+      () => showOrder(key)
+    )
+  );
+
+  state.orderTimer = setTimeout(() => {
+
+    if (
+      state.screen === "confirmation" &&
+      !document.hidden
+    ) {
+      showOrder(key);
+    }
+
+  }, 10000);
+}
+
+
+/* ==========================================================
+   VÉRIFICATION DU STATUT DE COMMANDE
+========================================================== */
+
+async function showOrder(key) {
+  if (!validKey(key)) return;
+
+  clearTimeout(state.orderTimer);
+
+  const alreadyVisible =
+    state.screen === "confirmation" &&
+    state.orderKey === key;
+
+  if (!alreadyVisible) {
+    show("confirmation");
+  }
+
+  const request = ++state.orderRequest;
+
+  state.orderKey = key;
+
+  const panel = $("confirmation");
+
+  if (!alreadyVisible || !panel.childElementCount) {
+
+    clear(panel);
+
+    panel.append(
+      el(
+        "h2",
+        "",
+        "Vérification de votre commande…"
+      )
+    );
+  }
+
+  try {
+    const data = await api("order", {
+      params: { key }
+    });
+
+    if (
+      request !== state.orderRequest ||
+      state.screen !== "confirmation"
+    ) return;
+
+    if (
+      !data?.order ||
+      typeof data.order.status !== "string"
+    ) {
+      throw new ApiError(
+        "Statut de commande indisponible."
+      );
+    }
+
+    renderOrder(data, key);
+
+  } catch (error) {
+
+    if (
+      request !== state.orderRequest ||
+      state.screen !== "confirmation"
+    ) return;
+
+    clear(panel);
+
+    panel.append(
+
+      el(
+        "h2",
+        "",
+        "Statut à vérifier"
+      ),
+
+      el(
+        "p",
+        "hint",
+        error.message
+      )
+    );
+
+    // Autoriser la reprise uniquement après une absence
+    // de commande confirmée par le serveur et un délai.
+
+    if (
+      error.status === 404 &&
+      state.attempt?.key === key &&
+      Date.now() - state.attempt.created > 90000
+    ) {
+
+      clearAttempt();
+
+      panel.append(
+
+        button(
+          "Retour à la boutique",
+          "secondary wide",
+
+          () => {
+            history.replaceState(null, "", "/");
+            goShop();
+          }
+        )
+      );
+
+    } else {
+
+      panel.append(
+
+        button(
+          "Actualiser le statut",
+          "secondary wide",
+          () => showOrder(key)
+        )
+      );
+
+      if (
+        state.attempt?.key === key &&
+        state.retryPayload &&
+        error.status === 404
+      ) {
+
+        panel.append(
+
+          button(
+            "Réessayer le même paiement",
+            "primary wide",
+
+            () => sendCheckout(
+              state.retryPayload,
+              key
+            )
+          )
+        );
+      }
+    }
+  }
+}
+
+
+/* ==========================================================
+   CONNEXION DES ÉVÉNEMENTS À L'INTERFACE
+========================================================== */
+
+$("lookup").addEventListener(
+  "submit",
+
+  event => {
+    event.preventDefault();
+
+    clearTimeout(state.searchTimer);
+
+    lookup(true);
+  }
+);
+
+
+$("ref").addEventListener(
+  "input",
+
+  () => {
+
+    clearTimeout(state.searchTimer);
+
+    state.searchTimer = setTimeout(
+      () => lookup(true),
+      180
+    );
+  }
+);
+
+
+$("cartJump").addEventListener(
+  "click",
+
+  () => {
+
+    if (state.attempt) {
+      return showOrder(state.attempt.key);
+    }
+
+    if (state.screen !== "shop") {
+      show("shop");
+    }
+
+    $("basket").scrollIntoView({
+      block: "start",
+      behavior: "smooth"
+    });
+  }
+);
+
+
+$("continueBtn").addEventListener(
+  "click",
+
+  () => {
+
+    $("ref").focus({
+      preventScroll: true
+    });
+
+    $("lookup").scrollIntoView({
+      block: "center",
+      behavior: "smooth"
+    });
+  }
+);
+
+
+$("checkoutBtn").addEventListener(
+  "click",
+  openCheckout
+);
+
+
+$("mobileCheckout").addEventListener(
+  "click",
+  openCheckout
+);
+
+
+$("backBtn").addEventListener(
+  "click",
+  goShop
+);
+
+
+$("checkoutForm").addEventListener(
+  "submit",
+  submitCheckout
+);
+
+
+/* Sélection du transporteur */
+
+$("shipping").addEventListener(
+  "change",
+
+  event => {
+
+    if (event.target.name !== "shipping") {
+      return;
+    }
+
+    state.shippingId = event.target.value;
+
+    resetPoints();
+
+    $("relay").hidden =
+      !currentShipping()?.relay;
+
+    updateControls();
+  }
+);
+
+
+/* Recherche du point relais */
+
+$("findPoints").addEventListener(
+  "click",
+  findPoints
+);
+
+
+$("points").addEventListener(
+  "change",
+
+  event => {
+
+    if (event.target.name !== "point") {
+      return;
+    }
+
+    state.pointId = event.target.value;
+
+    updateControls();
+  }
+);
+
+
+/* Actualisation de l'adresse */
+
+$("checkoutForm").addEventListener(
+  "input",
+
+  event => {
+
+    if (
+      ["postal", "city"].includes(
+        event.target.name
+      ) &&
+      currentShipping()?.relay
+    ) {
+
+      resetPoints(
+        "Recherchez les points relais pour votre adresse."
+      );
+    }
+
+    updateControls();
+  }
+);
+
+
+/* Acceptation des conditions générales de vente */
+
+$("accepted").addEventListener(
+  "change",
+  updateControls
+);
+
+
+/* ==========================================================
+   GESTION DE LA CONNEXION ET DES MISES EN VEILLE
+========================================================== */
+
+document.addEventListener(
+  "visibilitychange",
+
+  () => {
+
+    if (document.hidden) return;
+
+    if (
+      state.screen === "confirmation" &&
+      state.orderKey
+    ) {
+      showOrder(state.orderKey);
+
+    } else {
+      refreshCatalog();
+    }
+  }
+);
+
+
+window.addEventListener(
+  "online",
+  refreshCatalog
+);
+
+
+window.addEventListener(
+  "offline",
+
+  () => {
+
+    state.connected = false;
+    state.checkoutReady = false;
+
+    renderLive();
+
+    errorBox(
+      "globalError",
+      "Vous êtes hors connexion."
+    );
+
+    updateControls();
+  }
+);
+
+
+/* ==========================================================
+   INITIALISATION DE VISION HOUSE
+========================================================== */
+
+async function init() {
+  renderCart();
+
+  const orderKey = new URLSearchParams(
+    location.search
+  ).get("order");
+
+  if (validKey(orderKey)) {
+    await showOrder(orderKey);
+    return;
+  }
+
+  if (state.attempt) {
+    await showOrder(state.attempt.key);
+    return;
+  }
+
+  await refreshCatalog();
+}
+
+
+init();
+
+
+/* ==========================================================
+   ACTUALISATION RÉGULIÈRE PENDANT LES LIVES
+========================================================== */
+
+setInterval(() => {
+
+  if (
+    !document.hidden &&
+    state.screen !== "confirmation" &&
+    !state.submitting
+  ) {
+    refreshCatalog();
+  }
+
+}, REFRESH_MS);
