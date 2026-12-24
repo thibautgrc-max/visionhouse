@@ -59,6 +59,8 @@ import {
 } from "../lib/shipping.js";
 
 
+import { dispatchNotificationEvents, processPendingNotifications, getNotificationStatus } from "../lib/notifications.js";
+
 /* ============================================================
    01 — CONFIGURATION GÉNÉRALE
 ============================================================ */
@@ -100,7 +102,8 @@ const ROUTES = {
   tracking: "POST",
   label: "POST",
   reconcile: "POST",
-  cron: "GET"
+  cron: "GET",
+  notifications: "GET"
 };
 
 
@@ -329,7 +332,8 @@ function legalConfig() {
 }
 
 function requireDatabase() {
-  if (!store.isConfigured()) {
+  if ((process.env.VERCEL_ENV && process.env.VERCEL_ENV !== "production" &&
+       process.env.ALLOW_NONPRODUCTION_DATABASE !== "1") || !store.isConfigured()) {
     fail(
       "Base de données non configurée.",
       503
@@ -1227,8 +1231,8 @@ async function checkout(request, body) {
   if (
     !isInteger(
       body.expectedTotal,
-      1,
-      500000000
+      50,
+      99999999
     )
   ) {
     fail("Montant de commande invalide.");
@@ -2101,6 +2105,12 @@ export default {
         d'authentification distinct.
       */
 
+      if (action === "notifications") {
+        requireCron(request);
+        const events = await dispatchNotificationEvents();
+        const outbox = await processPendingNotifications({ limit: 3 });
+        return json({ events, outbox });
+      }
       if (action === "cron") {
         return await runCron(request);
       }
