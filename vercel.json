@@ -46,5 +46,16 @@
         }
       ]
     }
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "draft-vision-qr": false
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/live",
+      "destination": "/live.html"
+    }
   ]
 }
