@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111110">
+  <meta name="description" content="Retrouvez Vision House, nos ventes en direct, nos enchères et nos prochains rendez-vous.">
+  <title>Vision House — En direct</title>
+  <link rel="icon" type="image/webp" href="/assets/logo-mobile.webp">
+  <link rel="stylesheet" href="/qr-live.css">
+  <script type="module" src="/qr-live.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <img class="logo" src="/assets/logo-mobile.webp" alt="Vision House" width="160" height="160" fetchpriority="high">
+      <p class="eyebrow"><span aria-hidden="true"></span> LIVE SHOPPING</p>
+      <h1>Le shopping.<br><em>En direct.</em></h1>
+      <p class="intro">Merci de faire partie de Vision House. Retrouvez nos ventes, nos enchères et nos prochaines découvertes.</p>
+    </header>
+    <nav aria-label="Retrouvez Vision House" class="destinations">
+      <a class="destination primary" id="shop" href="/">
+        <span class="glyph" aria-hidden="true">VH</span>
+        <span class="link-copy"><strong>Commander un article</strong><small>Accéder à notre tunnel de vente</small></span><span class="arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="destination" id="tiktok" aria-disabled="true">
+        <span class="glyph tiktok" aria-hidden="true">♪</span>
+        <span class="link-copy"><strong>TikTok</strong><small>Nos lives et nos nouveautés</small></span><span class="arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="destination" id="whatnot" aria-disabled="true">
+        <span class="glyph whatnot" aria-hidden="true">w</span>
+        <span class="link-copy"><strong>Whatnot</strong><small>Nos ventes aux enchères</small></span><span class="arrow" aria-hidden="true">↗</span>
+      </a>
+    </nav>
+    <section class="schedule" aria-labelledby="schedule-title">
+      <div class="schedule-heading"><span class="calendar" aria-hidden="true">◷</span><h2 id="schedule-title">Prochains lives</h2></div>
+      <p id="schedule-empty">Nos prochains rendez-vous seront annoncés ici.</p>
+      <ul id="schedule-list" hidden></ul>
+    </section>
+    <footer>
+      <p>THE FUTURE OF SHOPPING.</p>
+      <details>
+        <summary>Confidentialité et statistiques</summary>
+        <p>Si la mesure d’audience est activée, seuls des compteurs journaliers de visites et de clics sont enregistrés, sans cookie, identifiant de visiteur ni profil publicitaire. Les signaux de confidentialité GPC et DNT sont respectés. L’hébergeur peut traiter des journaux techniques nécessaires à son service. Les liens externes suivent les règles de confidentialité de leurs plateformes.</p>
+      </details>
+      <noscript><p>Activez JavaScript pour afficher les liens sociaux et les prochains lives.</p></noscript>
+    </footer>
+  </main>
+</body>
+</html>
